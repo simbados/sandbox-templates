@@ -3,7 +3,7 @@
 # Edit the fragments in tools/ (and this kit's template.yaml), then regenerate with:
 #   python3 scripts/generate_dockerfile.py shell-base
 
-FROM sbx/shell:1.1.0@sha256:036c56158d78d741238079a4db9e36f072e6d047eb89debffab700b8cb0c3a96
+FROM sbx/shell:1.1.0@sha256:c7879526bf4198df93ba9adcd000225592d161bc831f310989adb00aaa267ff0
 
 # The base image ships the agent user; switch to it before ~ is touched below.
 # Idempotent if an earlier fragment already switched to agent.
@@ -126,10 +126,10 @@ RUN sudo apt-get update && \
 COPY --chown=agent:agent shared/mise-release.asc /tmp/mise-release.asc
 
 RUN set -eu; \
-    MISE_VERSION=2026.11.14; \
+    MISE_VERSION=2026.12.0; \
     case "$(uname -m)" in \
-        x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=6fa596291e9758106f761fea4f8e7fac6c3e7ff4714d5c0b9a76e16068db14f6 ;; \
-        aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=7bd3b2d5ffff077a7662ba186c09600e5b40c1eee9df0c264ed67642ce0a8698 ;; \
+        x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=b917962e5d89fb23b9b7ae313bcae836b8270f52a8627b2c62451bb36db0615c ;; \
+        aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=bb784e9341029db819b14cbcd18ab3b9ae3741e3b9d8cd7a1eefcbb3c0a9767e ;; \
         *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     MISE_ASSET="mise-v${MISE_VERSION}-${MISE_PLATFORM}"; \
