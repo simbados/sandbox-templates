@@ -212,8 +212,10 @@ ask_tty() {
 # comes from that process's arguments, the project from its working directory (sbx-up cds there).
 #   Rex tab: foreground sbx (pid 19968, cwd ~/projects/shop), `sbx run --name shop-claude ...`
 #     =>  kill 19968
-#         rex send -b block:01a1... 'sbx-up -r -y claude /Users/me/projects/shop'
-#         rex send-key -b block:01a1... enter
+#         rex send -s block:01a1... -b block:01a1... 'sbx-up -r -y claude /Users/me/projects/shop'
+#         rex send-key -s block:01a1... -b block:01a1... enter
+# Every rex call passes the block's full ID as -s too: rex looks a -b target up in the session the
+# command runs in, and a full block ID as -s selects the session that holds the block.
 rebuild_open() {
   local tool block info pid cwd args name flavor i tries
   local blocks=() pids=() cwds=() flavors=() names=()
@@ -224,8 +226,10 @@ rebuild_open() {
 
   while IFS= read -r block; do
     [ -n "$block" ] || continue
-    # Blocks that aren't terminals have no process method; skip them.
-    info="$(rex block call -b "$block" process 2>/dev/null)" || continue
+    if ! info="$(rex block call -s "$block" -b "$block" process 2>&1)"; then
+      echo "sbx-up: skipping block $block, rex can't inspect it: $info" >&2
+      continue
+    fi
     [ "$(jq -r '.foreground.name // ""' <<<"$info")" = sbx ] || continue
     pid="$(jq -r '.foreground.pid // ""' <<<"$info")"
     cwd="$(jq -r '.foreground.cwd // ""' <<<"$info")"
@@ -272,8 +276,8 @@ rebuild_open() {
         continue
       fi
     fi
-    run rex send -b "${blocks[$i]}" "sbx-up -r -y ${flavors[$i]} $(printf '%q' "${cwds[$i]}")"
-    run rex send-key -b "${blocks[$i]}" enter
+    run rex send -s "${blocks[$i]}" -b "${blocks[$i]}" "sbx-up -r -y ${flavors[$i]} $(printf '%q' "${cwds[$i]}")"
+    run rex send-key -s "${blocks[$i]}" -b "${blocks[$i]}" enter
   done
 }
 
