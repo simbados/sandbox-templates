@@ -113,7 +113,9 @@ Mac would run or obey, and `.sbx-kits/`, which the next sandbox is built from. T
 through the mount, so nothing in the sandbox can change them; if `chflags` fails, the sandbox
 doesn't start. The Mac can't write them either: to edit a mixin or run something like
 `git push -u`, run `sbx-up unlock` first, and the next start locks them again. While they are
-unlocked, a running sandbox can write them too. The lock doesn't stop the sandbox from renaming
+unlocked, a running sandbox can write them too. A project without `.sbx-kits/` gets an empty one,
+locked as well, so the sandbox can't create one with its own mixins for the next start to use
+(`sbx-up kit` unlocks it to copy the template in). The lock doesn't stop the sandbox from renaming
 `.git` itself and creating a new one, so look at `git status` on the Mac if anything seems off.
 
 The sandbox is named `<project>-<flavor>`, e.g. `<project>-shell` or `<project>-claude`. If it already exists, `sbx-up`

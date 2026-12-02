@@ -54,6 +54,8 @@
 # through the sandbox's mount, so nothing inside the sandbox can change them. git on the host can't
 # write them either (e.g. `git config`, `git push -u`); `sbx-up unlock` clears the flag for that,
 # and the next sbx-up start sets it again. If chflags fails, sbx-up doesn't start the sandbox.
+# A project without .sbx-kits/ gets an empty one, locked like the rest: otherwise the sandbox could
+# create .sbx-kits/<name>/<name>.yaml and the next start would build the sandbox from it.
 # The agent skills in shell-base/skills/ ship inside shell-base (agent-skill@1), so they change
 # with a rebuild (-r), like the rest of the kit.
 #
@@ -142,17 +144,26 @@ existing_lock_paths() {
 }
 
 # Sets (uchg) or clears (nouchg) macOS's user immutable flag on a project's LOCK_PATHS; exits when
-# chflags is missing or fails, so a sandbox never starts on writable files.
+# chflags is missing or fails, so a sandbox never starts on writable files. Locking creates a
+# missing .sbx-kits/ first, empty, so the sandbox can't create one with its own mixins.
 #   set_lock uchg ~/projects/shop   =>  chflags -R uchg .git/hooks .git/config .sbx-kits
+#   set_lock uchg ~/projects/notes (no .sbx-kits/)  =>  mkdir .sbx-kits; chflags -R uchg ... .sbx-kits
 set_lock() {
   local flag="$1" project="$2" paths=() path
   [ -d "$project" ] || { echo "sbx-up: not a directory: $project" >&2; exit 1; }
   project="$(cd -P "$project" && pwd)"
   while IFS= read -r path; do paths+=("$path"); done < <(existing_lock_paths "$project")
+  if [ "$flag" = uchg ] && [ ! -e "$project/.sbx-kits" ] && [ ! -L "$project/.sbx-kits" ]; then
+    paths+=(.sbx-kits)
+  fi
   [ ${#paths[@]} -gt 0 ] || return 0
   if ! command -v chflags >/dev/null 2>&1; then
     echo "sbx-up: chflags not found (macOS only), cannot lock ${paths[*]} in $project" >&2
     exit 1
+  fi
+  if [ "$flag" = uchg ] && [ ! -e "$project/.sbx-kits" ] && [ ! -L "$project/.sbx-kits" ]; then
+    run mkdir "$project/.sbx-kits" ||
+      { echo "sbx-up: cannot create $project/.sbx-kits, not continuing" >&2; exit 1; }
   fi
   ( cd "$project" && run chflags -R "$flag" "${paths[@]}" ) ||
     { echo "sbx-up: chflags $flag failed in $project, not continuing" >&2; exit 1; }
@@ -190,6 +201,7 @@ confirm() {
     fi
     if [ -z "$SEALED" ]; then
       locks="$(existing_lock_paths "$PROJECT" | tr '\n' ' ')"
+      [ -e "$PROJECT/.sbx-kits" ] || [ -L "$PROJECT/.sbx-kits" ] || locks+=".sbx-kits (new, empty) "
       [ -z "$locks" ] || printf 'locks    %s\n' "${locks% }"
     fi
   } >&2
@@ -391,12 +403,17 @@ run() {
 }
 
 # Copies every mixin of project-template/.sbx-kits/ into a project's .sbx-kits/, skipping the ones
-# the project already has.
+# the project already has. A locked .sbx-kits/ (every start locks it, even an empty one) is
+# unlocked first; the next start locks it again.
 #   copy_template ~/projects/shop   => ~/projects/shop/.sbx-kits/project/project.yaml
 copy_template() {
   local project="$1" src="$REPO/project-template/.sbx-kits" dir name copied=""
   [ -d "$project" ] || { echo "sbx-up: not a directory: $project" >&2; exit 1; }
   project="$(cd -P "$project" && pwd)"
+  if [ -d "$project/.sbx-kits" ] && command -v chflags >/dev/null 2>&1; then
+    run chflags -R nouchg "$project/.sbx-kits" ||
+      { echo "sbx-up: cannot unlock $project/.sbx-kits" >&2; exit 1; }
+  fi
   for dir in "$src"/*/; do
     [ -d "$dir" ] || continue
     dir="${dir%/}"
