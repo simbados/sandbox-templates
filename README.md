@@ -87,8 +87,9 @@ sbx-up rebuild-open   # in Rex or tmux: rebuild every open sandbox and reattach 
 [Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|claude`, or, when
 `rex` isn't installed, the tmux panes that do (all sessions of the default tmux server). It asks
 once, then stops each `sbx` and types `sbx-up -r -y <flavor> <project>` into the shell that is
-left, so every tab or pane reattaches to its rebuilt sandbox. Running sessions end, sealed
-sandboxes are skipped.
+left, so every tab or pane reattaches to its rebuilt sandbox. Running sessions end. Sealed
+sandboxes kept with `-k` are rebuilt too (`sbx-up -r -y sealed -k [-c NAME] <flavor>`, which keeps
+their workspace); sealed ones without `-k` are skipped, since they start fresh anyway.
 
 Before it changes anything, `sbx-up` shows the sandbox name, whether it creates, reuses or
 recreates it, the directory it mounts and the kits it applies, then waits for `y`:
@@ -132,7 +133,7 @@ the next sealed start. Only one of each name can run at a time, since a new one 
 `sealed-claude-test` on `~/.cache/sbx-up/sealed-claude-test`), so several can run side by side.
 `-k` keeps the sandbox and its directory when the session ends (no `--rm`); the next
 `sbx-up sealed -k` with the same flavor and `-c` name reattaches to it, and `sbx-up -r sealed -k`
-starts it fresh. A sealed start without `-k` still replaces it, so give kept ones a `-c` name if you
+rebuilds it from the current kits but keeps its directory. A sealed start without `-k` still replaces it, so give kept ones a `-c` name if you
 also use plain sealed sandboxes of that flavor.
 
 The agent skills in `shell-base/skills/` ship inside shell-base as bundled skills

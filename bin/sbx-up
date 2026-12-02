@@ -29,7 +29,8 @@
 #          the kits it applies, and waits for a y on the terminal. Required when there is no
 #          terminal to ask on.
 #   -r     rebuild: remove an existing sandbox of the same name and create it from the current kits
-#          (for sealed only matters with -k; without it sealed always starts fresh)
+#          (for sealed only matters with -k, and keeps the workspace; without -k sealed always
+#          starts fresh)
 #   -c     sealed only: name the sandbox, so several sealed sandboxes of one flavor can run at once
 #          (`sbx-up sealed -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
 #   -k     sealed only: keep the sandbox and its workspace when the session ends; the next
@@ -60,16 +61,19 @@
 # if stopped) and only create one when none exists. sbx keeps the kits a sandbox was created
 # with, so after changes to shell-base, claude-mixin.ref or .sbx-kits/ run with -r: that removes
 # the sandbox first, and anything installed by hand inside it is gone (put it in .sbx-kits/).
-# sealed always creates a fresh sandbox, except with -k, which reuses a kept one.
+# sealed always creates a fresh sandbox, except with -k, which reuses a kept one (-r -k rebuilds it
+# from the current kits and keeps its workspace).
 #
 # rebuild-open runs on the host, in Rex (https://www.superlogical.com/rex/docs) or, when rex isn't
 # installed, tmux (all sessions of the default server). It finds every Rex terminal or tmux pane
-# whose foreground process is a `sbx run --name <project>-shell|claude` started by sbx-up, lists
-# them and asks once, then in each one stops sbx and types `sbx-up -r -y <flavor> <project>` into
+# whose foreground process is a `sbx run --name <project>-shell|claude` or a kept
+# `sealed-<flavor>[-NAME]` started by sbx-up, lists them and asks once, then in each one stops sbx
+# and types `sbx-up -r -y <flavor> <project>` (or `sbx-up -r -y sealed -k [-c NAME] <flavor>`) into
 # the shell that is left, so the tab or pane keeps its place and attaches to the rebuilt sandbox.
 # The rebuilds run side by side and share the build cache. Running sessions end (Claude Code's
 # history lives in the removed sandbox), and own launch ARGS fall back to the defaults. Sealed
-# sandboxes are skipped, and so are tmux panes whose own process is sbx (no shell would be left).
+# sandboxes without -k (sbx run --rm) are skipped, they start fresh anyway, and so are tmux panes
+# whose own process is sbx (no shell would be left).
 # Rex needs rex and jq (part of macOS 15+); tmux needs only tmux.
 #
 # Project mixins: every .sbx-kits/<name>/ directory that holds <name>.yaml is added with --kit, in
@@ -212,31 +216,51 @@ ask_tty() {
 
 # Terminals found by rebuild_open, one entry per index: where to type (TERM_SESSIONS is the Rex
 # session, empty for tmux; TERM_TARGETS the Rex block or tmux pane), the sbx process, the project
-# and the sandbox.
-TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_FLAVORS=(); TERM_NAMES=()
+# or sealed workspace, the sandbox and the sbx-up command that rebuilds and reattaches it.
+TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_NAMES=(); TERM_CMDS=()
 
 # Adds a terminal whose foreground process is sbx to the TERM_* arrays, if that sbx is a
-# `sbx run --name <project>-shell|claude` started by sbx-up in <project>; otherwise says why not.
+# `sbx run --name <project>-shell|claude` started by sbx-up in <project>, or a kept sealed sandbox
+# (no --rm) in its workspace; otherwise says why not.
 #   add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
-#     (ps: sbx run --name shop-claude ...)  =>  TERM_NAMES+=(shop-claude), TERM_FLAVORS+=(claude)
+#     (ps: sbx run --name shop-claude ...)
+#     =>  TERM_NAMES+=(shop-claude), TERM_CMDS+=('sbx-up -r -y claude /Users/me/projects/shop')
+#   add_terminal "" %3 20112 /Users/me/.cache/sbx-up/sealed-claude-test
+#     (ps: sbx run --name sealed-claude-test /Users/me/projects/sandbox-templates/shell-base ...)
+#     =>  TERM_NAMES+=(sealed-claude-test), TERM_CMDS+=('sbx-up -r -y sealed -k -c test claude')
 add_terminal() {
-  local session="$1" target="$2" pid="$3" cwd="$4" label="${2:-}" args name flavor
+  local session="$1" target="$2" pid="$3" cwd="$4" label="${2:-}" args name flavor rest cmd
   args="$(ps -o args= -p "$pid" 2>/dev/null)" || return 0
   name="$(sed -n 's/^.* --name \([^ ]*\).*$/\1/p' <<<"$args")"
-  flavor="${name##*-}"
   case "$name" in
     "") echo "sbx-up: skipping $label: sbx without --name ($args)" >&2; return 0 ;;
-    sealed-*) echo "sbx-up: skipping $name: sealed sandboxes start fresh anyway" >&2; return 0 ;;
+    sealed-*)
+      case " $args " in *" --rm "*)
+        echo "sbx-up: skipping $name: sealed without -k, it starts fresh anyway" >&2; return 0 ;;
+      esac
+      rest="${name#sealed-}"
+      flavor="${rest%%-*}"
+      [ "$rest" = "$flavor" ] && rest="" || rest="${rest#*-}"
+      cmd="sbx-up -r -y sealed -k${rest:+ -c $(printf '%q' "$rest")} $flavor"
+      if [ "$cwd" != "${XDG_CACHE_HOME:-$HOME/.cache}/sbx-up/$name" ]; then
+        echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not its sealed workspace" >&2
+        return 0
+      fi
+      ;;
+    *)
+      flavor="${name##*-}"
+      cmd="sbx-up -r -y $flavor $(printf '%q' "$cwd")"
+      if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
+        echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
+        return 0
+      fi
+      ;;
   esac
   case "$flavor" in shell|claude) ;; *)
     echo "sbx-up: skipping $name: not started by sbx-up shell|claude" >&2; return 0 ;;
   esac
-  if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
-    echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
-    return 0
-  fi
   TERM_SESSIONS+=("$session"); TERM_TARGETS+=("$target"); TERM_PIDS+=("$pid")
-  TERM_CWDS+=("$cwd"); TERM_FLAVORS+=("$flavor"); TERM_NAMES+=("$name")
+  TERM_CWDS+=("$cwd"); TERM_NAMES+=("$name"); TERM_CMDS+=("$cmd")
 }
 
 # Finds the Rex terminals running sbx: `rex block call process` reports the foreground process.
@@ -308,6 +332,8 @@ type_into() {
 #   Rex tab or tmux pane: foreground sbx (pid 19968, cwd ~/projects/shop), `sbx run --name shop-claude ...`
 #     =>  kill 19968
 #         type_into ... 'sbx-up -r -y claude /Users/me/projects/shop'
+#   kept sealed: `sbx run --name sealed-claude-test ...` (no --rm)
+#     =>  type_into ... 'sbx-up -r -y sealed -k -c test claude'
 rebuild_open() {
   local where i tries
   if command -v rex >/dev/null 2>&1; then
@@ -351,7 +377,7 @@ rebuild_open() {
         continue
       fi
     fi
-    type_into "$i" "sbx-up -r -y ${TERM_FLAVORS[$i]} $(printf '%q' "${TERM_CWDS[$i]}")"
+    type_into "$i" "${TERM_CMDS[$i]}"
   done
 }
 
@@ -512,10 +538,10 @@ fi
 
 [ -n "$YES" ] || [ -n "$DRY_RUN" ] || confirm
 
-# A fresh sealed start empties its workspace (a kept one being reused keeps it, and only gets it
-# back if it went missing).
+# A fresh sealed start empties its workspace (a kept one being reused or rebuilt with -r -k keeps
+# it, and only gets it back if it went missing).
 if [ -n "$SEALED" ]; then
-  [ -n "$REUSE" ] || run rm -rf "${PROJECT:?}"
+  [ -n "$REUSE" ] || [ -n "$SEALED_KEEP" ] || run rm -rf "${PROJECT:?}"
   run mkdir -p "$PROJECT"
 fi
 
@@ -532,7 +558,7 @@ run cd "$PROJECT"
 # `claude` starts Claude Code.
 if [ -n "$REUSE" ]; then
   if [ -n "$SEALED" ]; then
-    echo "sbx-up: reusing sandbox $NAME (sbx-up -r sealed -k ... to start it fresh)" >&2
+    echo "sbx-up: reusing sandbox $NAME (sbx-up -r sealed -k ... to rebuild it, sealed without -k to start fresh)" >&2
   else
     echo "sbx-up: reusing sandbox $NAME (sbx-up -r $FLAVOR to rebuild it from the current kits)" >&2
   fi
