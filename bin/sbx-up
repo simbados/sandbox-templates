@@ -241,7 +241,9 @@ add_terminal() {
 
 # Finds the Rex terminals running sbx: `rex block call process` reports the foreground process.
 # Every rex call names the block's session with -s: rex looks a -b target up only in the session
-# the command runs in, and (unlike its docs say) doesn't accept a block ID as -s.
+# the command runs in, and (unlike its docs say) doesn't accept a block ID as -s. The rex calls
+# inside the loops read from /dev/null: rex reads a piped stdin, which would swallow the rest of
+# the session or block list the loop is reading, so only the first session (or block) was checked.
 #   Rex tab: foreground sbx (pid 19968, cwd ~/projects/shop)
 #     =>  add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
 find_rex_terminals() {
@@ -251,15 +253,15 @@ find_rex_terminals() {
     [ -n "$session" ] || continue
     while IFS= read -r block; do
       [ -n "$block" ] || continue
-      if ! info="$(rex block call -s "$session" -b "$block" process 2>&1)"; then
+      if ! info="$(rex block call -s "$session" -b "$block" process 2>&1 </dev/null)"; then
         echo "sbx-up: skipping block $block, rex can't inspect it: $info" >&2
         continue
       fi
       [ "$(jq -r '.foreground.name // ""' <<<"$info")" = sbx ] || continue
       add_terminal "$session" "$block" \
         "$(jq -r '.foreground.pid // ""' <<<"$info")" "$(jq -r '.foreground.cwd // ""' <<<"$info")"
-    done < <(rex block ls -s "$session" -q --short=false)
-  done < <(rex ls --json | jq -r '.sessions[].session_id')
+    done < <(rex block ls -s "$session" -q --short=false </dev/null)
+  done < <(rex ls --json </dev/null | jq -r '.sessions[].session_id')
 }
 
 # Finds the tmux panes running sbx, across all sessions of the default tmux server. The foreground
