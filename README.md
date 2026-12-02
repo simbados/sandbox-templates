@@ -80,13 +80,15 @@ sbx-up sealed -c test claude  # another one next to it, named sealed-claude-test
 sbx-up sealed -k claude  # sealed, but kept after the session; run again to reattach
 sbx-up kit [PATH]     # copy project-template/.sbx-kits/ into a project
 sbx-up unlock [PATH]  # make the locked project files writable again, see below
-sbx-up rebuild-open   # in Rex: rebuild every open sandbox and reattach its tab
+sbx-up rebuild-open   # in Rex or tmux: rebuild every open sandbox and reattach its tab
 ```
 
-`sbx-up rebuild-open` (run in a [Rex](https://www.superlogical.com/rex/docs) terminal on the host,
-`-n` for a dry run) finds the Rex terminals that run `sbx-up shell|claude`, asks once, then stops
-each `sbx` and types `sbx-up -r -y <flavor> <project>` into the shell that is left, so every tab
-reattaches to its rebuilt sandbox. Running sessions end, sealed sandboxes are skipped.
+`sbx-up rebuild-open` (run on the host, `-n` for a dry run) finds the
+[Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|claude`, or, when
+`rex` isn't installed, the tmux panes that do (all sessions of the default tmux server). It asks
+once, then stops each `sbx` and types `sbx-up -r -y <flavor> <project>` into the shell that is
+left, so every tab or pane reattaches to its rebuilt sandbox. Running sessions end, sealed
+sandboxes are skipped.
 
 Before it changes anything, `sbx-up` shows the sandbox name, whether it creates, reuses or
 recreates it, the directory it mounts and the kits it applies, then waits for `y`:

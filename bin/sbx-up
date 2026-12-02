@@ -13,8 +13,9 @@
 #                                            session ends (sbx run --rm), unless -k keeps it
 #   sbx-up [-n] kit [PATH]                   copy project-template/.sbx-kits/ into a project
 #   sbx-up [-n] unlock [PATH]                make the locked project files writable again (see below)
-#   sbx-up [-n] [-y] rebuild-open            rebuild every sandbox open in a Rex terminal and
-#                                            reattach each terminal to it (see below)
+#   sbx-up [-n] [-y] rebuild-open            rebuild every sandbox open in a Rex terminal (or,
+#                                            without rex, a tmux pane) and reattach each
+#                                            terminal to it (see below)
 #
 #   PATH   project directory, mounted as the workspace (default: current directory); for kit and
 #          unlock, the project to act on. For kit, the
@@ -61,13 +62,15 @@
 # the sandbox first, and anything installed by hand inside it is gone (put it in .sbx-kits/).
 # sealed always creates a fresh sandbox, except with -k, which reuses a kept one.
 #
-# rebuild-open runs on the host, in Rex (https://www.superlogical.com/rex/docs). It finds every Rex
-# terminal whose foreground process is a `sbx run --name <project>-shell|claude` started by sbx-up,
-# lists them and asks once, then in each one stops sbx and types `sbx-up -r -y <flavor> <project>`
-# into the shell that is left, so the tab keeps its place and attaches to the rebuilt sandbox. The
-# rebuilds run side by side and share the build cache. Running sessions end (Claude Code's history
-# lives in the removed sandbox), and own launch ARGS fall back to the defaults. Sealed sandboxes are
-# skipped. Needs rex and jq (part of macOS 15+).
+# rebuild-open runs on the host, in Rex (https://www.superlogical.com/rex/docs) or, when rex isn't
+# installed, tmux (all sessions of the default server). It finds every Rex terminal or tmux pane
+# whose foreground process is a `sbx run --name <project>-shell|claude` started by sbx-up, lists
+# them and asks once, then in each one stops sbx and types `sbx-up -r -y <flavor> <project>` into
+# the shell that is left, so the tab or pane keeps its place and attaches to the rebuilt sandbox.
+# The rebuilds run side by side and share the build cache. Running sessions end (Claude Code's
+# history lives in the removed sandbox), and own launch ARGS fall back to the defaults. Sealed
+# sandboxes are skipped, and so are tmux panes whose own process is sbx (no shell would be left).
+# Rex needs rex and jq (part of macOS 15+); tmux needs only tmux.
 #
 # Project mixins: every .sbx-kits/<name>/ directory that holds <name>.yaml is added with --kit, in
 # alphabetical order. See project-template/ for a starting point; `sbx-up kit` copies it and
@@ -207,23 +210,43 @@ ask_tty() {
   esac
 }
 
-# Rebuilds every sandbox open in a Rex terminal and reattaches the terminal to it (see the header).
-# A terminal counts when `rex block call process` reports sbx in the foreground; the sandbox name
-# comes from that process's arguments, the project from its working directory (sbx-up cds there).
-#   Rex tab: foreground sbx (pid 19968, cwd ~/projects/shop), `sbx run --name shop-claude ...`
-#     =>  kill 19968
-#         rex send -s session:01a0... -b block:01a1... 'sbx-up -r -y claude /Users/me/projects/shop'
-#         rex send-key -s session:01a0... -b block:01a1... enter
+# Terminals found by rebuild_open, one entry per index: where to type (TERM_SESSIONS is the Rex
+# session, empty for tmux; TERM_TARGETS the Rex block or tmux pane), the sbx process, the project
+# and the sandbox.
+TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_FLAVORS=(); TERM_NAMES=()
+
+# Adds a terminal whose foreground process is sbx to the TERM_* arrays, if that sbx is a
+# `sbx run --name <project>-shell|claude` started by sbx-up in <project>; otherwise says why not.
+#   add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
+#     (ps: sbx run --name shop-claude ...)  =>  TERM_NAMES+=(shop-claude), TERM_FLAVORS+=(claude)
+add_terminal() {
+  local session="$1" target="$2" pid="$3" cwd="$4" label="${2:-}" args name flavor
+  args="$(ps -o args= -p "$pid" 2>/dev/null)" || return 0
+  name="$(sed -n 's/^.* --name \([^ ]*\).*$/\1/p' <<<"$args")"
+  flavor="${name##*-}"
+  case "$name" in
+    "") echo "sbx-up: skipping $label: sbx without --name ($args)" >&2; return 0 ;;
+    sealed-*) echo "sbx-up: skipping $name: sealed sandboxes start fresh anyway" >&2; return 0 ;;
+  esac
+  case "$flavor" in shell|claude) ;; *)
+    echo "sbx-up: skipping $name: not started by sbx-up shell|claude" >&2; return 0 ;;
+  esac
+  if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
+    echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
+    return 0
+  fi
+  TERM_SESSIONS+=("$session"); TERM_TARGETS+=("$target"); TERM_PIDS+=("$pid")
+  TERM_CWDS+=("$cwd"); TERM_FLAVORS+=("$flavor"); TERM_NAMES+=("$name")
+}
+
+# Finds the Rex terminals running sbx: `rex block call process` reports the foreground process.
 # Every rex call names the block's session with -s: rex looks a -b target up only in the session
 # the command runs in, and (unlike its docs say) doesn't accept a block ID as -s.
-rebuild_open() {
-  local tool session block info pid cwd args name flavor i tries
-  local sessions=() blocks=() pids=() cwds=() flavors=() names=()
-  for tool in rex jq; do
-    command -v "$tool" >/dev/null 2>&1 ||
-      { echo "sbx-up: $tool not found (run rebuild-open in a Rex terminal on the host)" >&2; exit 1; }
-  done
-
+#   Rex tab: foreground sbx (pid 19968, cwd ~/projects/shop)
+#     =>  add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
+find_rex_terminals() {
+  local session block info
+  command -v jq >/dev/null 2>&1 || { echo "sbx-up: jq not found (needed to read rex output)" >&2; exit 1; }
   while IFS= read -r session; do
     [ -n "$session" ] || continue
     while IFS= read -r block; do
@@ -233,55 +256,100 @@ rebuild_open() {
         continue
       fi
       [ "$(jq -r '.foreground.name // ""' <<<"$info")" = sbx ] || continue
-      pid="$(jq -r '.foreground.pid // ""' <<<"$info")"
-      cwd="$(jq -r '.foreground.cwd // ""' <<<"$info")"
-      args="$(ps -o args= -p "$pid" 2>/dev/null)" || continue
-      name="$(sed -n 's/^.* --name \([^ ]*\).*$/\1/p' <<<"$args")"
-      flavor="${name##*-}"
-      case "$name" in
-        "") echo "sbx-up: skipping block $block: sbx without --name ($args)" >&2; continue ;;
-        sealed-*) echo "sbx-up: skipping $name: sealed sandboxes start fresh anyway" >&2; continue ;;
-      esac
-      case "$flavor" in shell|claude) ;; *)
-        echo "sbx-up: skipping $name: not started by sbx-up shell|claude" >&2; continue ;;
-      esac
-      if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
-        echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
-        continue
-      fi
-      sessions+=("$session"); blocks+=("$block"); pids+=("$pid"); cwds+=("$cwd")
-      flavors+=("$flavor"); names+=("$name")
+      add_terminal "$session" "$block" \
+        "$(jq -r '.foreground.pid // ""' <<<"$info")" "$(jq -r '.foreground.cwd // ""' <<<"$info")"
     done < <(rex block ls -s "$session" -q --short=false)
   done < <(rex ls --json | jq -r '.sessions[].session_id')
+}
 
-  if [ ${#blocks[@]} -eq 0 ]; then
-    echo "sbx-up: no sandbox open in a Rex terminal" >&2
+# Finds the tmux panes running sbx, across all sessions of the default tmux server. The foreground
+# process is the leader of the tty's foreground process group (tpgid of the pane's shell), and
+# #{pane_current_path} is that process's directory. A pane whose own process is sbx (started as
+# `tmux new-window 'sbx-up claude'`) is skipped: it closes when sbx exits, with no shell to type into.
+#   pane %3, shell pid 812, foreground sbx pid 19968, path ~/projects/shop
+#     =>  add_terminal "" %3 19968 /Users/me/projects/shop
+find_tmux_terminals() {
+  local pane shell_pid cmd cwd fg
+  while IFS=$'\t' read -r pane shell_pid cmd cwd; do
+    [ "$cmd" = sbx ] || continue
+    fg="$(ps -o tpgid= -p "$shell_pid" 2>/dev/null | tr -d ' ')"
+    if [ -z "$fg" ] || [ "$fg" -le 0 ] 2>/dev/null; then
+      echo "sbx-up: skipping tmux pane $pane: can't find its foreground process" >&2
+      continue
+    fi
+    if [ "$fg" = "$shell_pid" ]; then
+      echo "sbx-up: skipping tmux pane $pane: sbx is the pane's own process, no shell to return to" >&2
+      continue
+    fi
+    add_terminal "" "$pane" "$fg" "$cwd"
+  done < <(tmux list-panes -a -F $'#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}')
+}
+
+# Types a command into terminal i (Rex block or tmux pane) and presses enter.
+#   type_into 0 'sbx-up -r -y claude /Users/me/projects/shop'
+#     Rex   =>  rex send -s session:01a0... -b block:01a1... '...'; rex send-key ... enter
+#     tmux  =>  tmux send-keys -t %3 -l '...'; tmux send-keys -t %3 Enter
+type_into() {
+  local i="$1" text="$2"
+  if [ -n "${TERM_SESSIONS[$i]}" ]; then
+    run rex send -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" "$text"
+    run rex send-key -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" enter
+  else
+    run tmux send-keys -t "${TERM_TARGETS[$i]}" -l "$text"
+    run tmux send-keys -t "${TERM_TARGETS[$i]}" Enter
+  fi
+}
+
+# Rebuilds every sandbox open in a Rex terminal, or, without rex, in a tmux pane, and reattaches
+# the terminal to it (see the header). The project is the sbx process's working directory
+# (sbx-up cds there).
+#   Rex tab or tmux pane: foreground sbx (pid 19968, cwd ~/projects/shop), `sbx run --name shop-claude ...`
+#     =>  kill 19968
+#         type_into ... 'sbx-up -r -y claude /Users/me/projects/shop'
+rebuild_open() {
+  local where i tries
+  if command -v rex >/dev/null 2>&1; then
+    where="Rex terminal"
+    find_rex_terminals
+  elif command -v tmux >/dev/null 2>&1; then
+    where="tmux pane"
+    if ! tmux list-sessions >/dev/null 2>&1; then
+      echo "sbx-up: rex not found and no tmux server running, nothing to rebuild" >&2
+      return 0
+    fi
+    find_tmux_terminals
+  else
+    echo "sbx-up: neither rex nor tmux found (run rebuild-open on the host)" >&2
+    exit 1
+  fi
+
+  if [ ${#TERM_TARGETS[@]} -eq 0 ]; then
+    echo "sbx-up: no sandbox open in a $where" >&2
     return 0
   fi
 
   {
-    echo "rebuild and reattach (running sessions end):"
-    for i in "${!blocks[@]}"; do
-      printf '  %-28s %s\n' "${names[$i]}" "$(tilde "${cwds[$i]}")"
+    echo "rebuild and reattach in each ${where} (running sessions end):"
+    for i in "${!TERM_TARGETS[@]}"; do
+      printf '  %-28s %s\n' "${TERM_NAMES[$i]}" "$(tilde "${TERM_CWDS[$i]}")"
     done
   } >&2
   [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Rebuild? [y/N] "
 
-  for i in "${!blocks[@]}"; do
-    run kill "${pids[$i]}"
+  for i in "${!TERM_TARGETS[@]}"; do
+    run kill "${TERM_PIDS[$i]}"
     if [ -z "$DRY_RUN" ]; then
       # Wait up to 10 seconds for sbx to exit, so the command lands at the shell prompt.
       tries=0
-      while kill -0 "${pids[$i]}" 2>/dev/null && [ $tries -lt 20 ]; do
+      while kill -0 "${TERM_PIDS[$i]}" 2>/dev/null && [ $tries -lt 20 ]; do
         sleep 0.5; tries=$((tries + 1))
       done
-      if kill -0 "${pids[$i]}" 2>/dev/null; then
-        echo "sbx-up: ${names[$i]}: sbx (pid ${pids[$i]}) did not exit, left alone" >&2
+      if kill -0 "${TERM_PIDS[$i]}" 2>/dev/null; then
+        echo "sbx-up: ${TERM_NAMES[$i]}: sbx (pid ${TERM_PIDS[$i]}) did not exit, left alone" >&2
         continue
       fi
     fi
-    run rex send -s "${sessions[$i]}" -b "${blocks[$i]}" "sbx-up -r -y ${flavors[$i]} $(printf '%q' "${cwds[$i]}")"
-    run rex send-key -s "${sessions[$i]}" -b "${blocks[$i]}" enter
+    type_into "$i" "sbx-up -r -y ${TERM_FLAVORS[$i]} $(printf '%q' "${TERM_CWDS[$i]}")"
   done
 }
 
