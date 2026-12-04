@@ -30,6 +30,11 @@
 - Use semantic commit messages: `[type] summary`, with the summary lowercase and imperative, then an optional body explaining why. Types: `feat` (new behavior), `fix` (bug fix), `chore` (maintenance, config, dependencies), `refactor`, `docs`, `test`. Examples: `[feat] add default git config`, `[fix] add skills to correct folder during startup`.
 - Commits stay unsigned (`commit.gpgsign = false`); there is no signing key in the sandbox. The user signs commits on the host before pushing, so do not push, and do not set up or attempt signing.
 
+## Documentation
+
+- Write documentation (design notes, ideas for later, explanations, plans, reports) as a single self-contained `.html` file: CSS and any JavaScript inline, and no external dependencies: no CDNs, external scripts or stylesheets, web fonts or remote images. It must open offline in a browser. Support light and dark mode (`prefers-color-scheme`).
+- Exceptions are files that tools or conventions expect as Markdown: `README.md`, `AGENTS.md`, `CLAUDE.md`, a skill's `SKILL.md`, changelogs. Code comments and commit messages stay as they are.
+
 ## Coding Guidelines
 
 - For complex functions, add examples as comments above the function.
