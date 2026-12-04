@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dependency Scan Hook</title>
+<meta name="description" content="Idea for later: a Claude Code PreToolUse agent hook that blocks new dependencies until they were scanned with deps.dev.">
+<style>
+  :root {
+    --bg: #fbfaf7; --surface: #ffffff; --text: #1f2328; --muted: #5d636b; --border: #e3e0d8;
+    --accent: #2f6f5e; --code-bg: #f3f1ec; --ok: #2f7d43; --block: #b3412e; --none: #6b7280;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #16181b; --surface: #1d2024; --text: #e6e3dc; --muted: #9ba1a8; --border: #2e3237;
+      --accent: #7cc4ad; --code-bg: #24282d; --ok: #6cc48a; --block: #ec8a76; --none: #9ca3af;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #16181b; --surface: #1d2024; --text: #e6e3dc; --muted: #9ba1a8; --border: #2e3237;
+    --accent: #7cc4ad; --code-bg: #24282d; --ok: #6cc48a; --block: #ec8a76; --none: #9ca3af;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  }
+  main { max-width: 820px; margin: 0 auto; padding: 40px 16px 80px; }
+  h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.25rem; margin: 44px 0 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  h3 { font-size: 1.02rem; margin: 24px 0 8px; }
+  p, li { max-width: 70ch; }
+  a { color: var(--accent); }
+  .meta { color: var(--muted); margin: 0 0 24px; }
+  .status {
+    display: inline-block; font-size: .8rem; font-weight: 600; letter-spacing: .02em;
+    padding: 2px 10px; border-radius: 999px; border: 1px solid var(--accent); color: var(--accent);
+  }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 20px; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86em; }
+  code { background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px;
+        overflow-x: auto; white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+  pre code { background: none; padding: 0; }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .94rem; }
+  th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { font-weight: 600; color: var(--muted); font-size: .85rem; }
+  .ok { color: var(--ok); font-weight: 600; }
+  .block { color: var(--block); font-weight: 600; }
+  .none { color: var(--none); font-weight: 600; }
+  ol.flow { padding-left: 0; list-style: none; counter-reset: step; }
+  ol.flow > li { counter-increment: step; position: relative; padding: 0 0 18px 44px; }
+  ol.flow > li::before {
+    content: counter(step); position: absolute; left: 0; top: 0; width: 28px; height: 28px; border-radius: 50%;
+    background: var(--accent); color: var(--bg); font-weight: 700; font-size: .85rem;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .patterns { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; list-style: none; }
+  .patterns li code { display: inline-block; }
+</style>
+</head>
+<body>
+<main>
+  <span class="status">Idea, tested, not built</span>
+  <h1>Dependency scan hook</h1>
+  <p class="meta">Tested 2026-12-04 in a sandbox with Claude Code 2.1.333 using <code>claude -p --settings</code>. Nothing is installed in shell-base yet.</p>
+
+  <div class="card">
+    <p style="margin-top:0"><strong>The idea in one paragraph.</strong> The rule "scan every new dependency with the
+    <code>scan-dependencies</code> skill first" lives in <code>config/AGENTS.md</code>, so it is only as strong as the
+    agent's attention. A Claude Code <code>PreToolUse</code> hook of type <code>agent</code> makes it a hard requirement.
+    Cheap local <code>if</code> patterns pick out the few tool calls that could add a dependency. For those, a small
+    model (Haiku) decides whether the call really adds one, and checks the session transcript for a deps.dev scan of it.
+    Unscanned packages, and flagged ones the user hasn't approved, are blocked, and the block reason tells the agent what
+    to do. All other calls run with no hook and no delay.</p>
+  </div>
+
+  <h2>How the flow works</h2>
+  <ol class="flow">
+    <li><strong>The agent wants to run a tool</strong>, e.g. Bash <code>npm install left-pad@1.3.0</code> or an Edit to <code>package.json</code>.</li>
+    <li><strong>Claude Code checks the <code>if</code> patterns locally</strong>, before the call runs. This takes no model call and no time.
+      <ul>
+        <li><strong>No match</strong> (<code>ls</code>, <code>git status</code>, editing <code>src/app.ts</code>): the call runs right away and the hook never starts.</li>
+        <li><strong>Match</strong> (<code>npm install *</code>, <code>uvx *</code>, <code>Edit(**/package.json)</code>, …): go to step 3.</li>
+      </ul>
+    </li>
+    <li><strong>The hook starts Haiku as a checker.</strong> It gets the tool call (command or edit) and the path to the session transcript, and answers two questions:
+      <ul>
+        <li><strong>a. Does this call really add a dependency?</strong> <code>npm install</code> with no package name on an unchanged manifest, or an edit that only changes <code>version</code>: no, so <code>ok: true</code> and the call runs, after a second or two.</li>
+        <li><strong>b. If it does, was each added package scanned, and is it OK?</strong> It reads the transcript for an earlier deps.dev <code>findingsbatch</code> request naming that package, and for its result.</li>
+      </ul>
+    </li>
+    <li><strong>The hook decides</strong>, using the table below.</li>
+    <li><strong>After a block</strong>, the agent sees the reason as the tool's result and its turn continues. It runs the scan, reports the result and retries, or waits for the user's answer when the scan found something.</li>
+  </ol>
+
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>The transcript shows</th><th>Decision</th></tr></thead>
+    <tbody>
+      <tr><td>no scan of the package</td><td><span class="block">block</span>: "Run the scan-dependencies skill on NPM left-pad first, report the result, then retry."</td></tr>
+      <tr><td>scan with no findings</td><td><span class="ok">allow</span></td></tr>
+      <tr><td>scan with findings (deprecated, advisory, vulnerability), and the user hasn't approved them</td><td><span class="block">block</span>, naming the findings</td></tr>
+      <tr><td>scan with findings, and the user explicitly approved them in the conversation</td><td><span class="ok">allow</span></td></tr>
+    </tbody>
+  </table>
+  </div>
+
+  <h3>When a scan finds something</h3>
+  <ol>
+    <li>The agent's retry is blocked.</li>
+    <li>The agent tells the user what was found and asks.</li>
+    <li>The user writes something like "ok, install left-pad anyway".</li>
+    <li>The agent retries. The hook now finds the approval in the transcript and lets the call through.</li>
+  </ol>
+
+  <h2>Why <code>if</code> patterns</h2>
+  <p>The first version ran the hook on every Bash, Edit and Write call (<code>matcher</code> only). That added Haiku
+  latency to almost everything: about 1–3 s per call, and about 6 s when it read the transcript. Each hook entry also
+  takes an <code>if</code> field with a permission-rule pattern, which Claude Code checks locally and starts the hook
+  only on a match. So the config has one hook entry per pattern, all with the same prompt:</p>
+  <ul class="patterns">
+    <li><code>Bash(npm install *)</code></li><li><code>Bash(npm i *)</code></li><li><code>Bash(npm add *)</code></li>
+    <li><code>Bash(npx *)</code></li><li><code>Bash(pnpm add *)</code></li><li><code>Bash(pnpm dlx *)</code></li>
+    <li><code>Bash(yarn add *)</code></li><li><code>Bash(bun add *)</code></li><li><code>Bash(bunx *)</code></li>
+    <li><code>Bash(pip install *)</code></li><li><code>Bash(pip3 install *)</code></li><li><code>Bash(uv add *)</code></li>
+    <li><code>Bash(uv pip install *)</code></li><li><code>Bash(uvx *)</code></li><li><code>Bash(uv tool install *)</code></li>
+    <li><code>Bash(cargo add *)</code></li><li><code>Bash(cargo install *)</code></li><li><code>Bash(go get *)</code></li>
+    <li><code>Bash(go install *)</code></li><li><code>Bash(gem install *)</code></li><li><code>Bash(mise use *)</code></li>
+    <li><code>Bash(mise install *)</code></li><li><code>Bash(apt install *)</code></li><li><code>Bash(apt-get install *)</code></li>
+    <li><code>Bash(sudo apt install *)</code></li><li><code>Bash(sudo apt-get install *)</code></li>
+    <li><code>Edit(**/package.json)</code></li><li><code>Edit(**/pyproject.toml)</code></li><li><code>Edit(**/requirements*.txt)</code></li>
+    <li><code>Edit(**/Cargo.toml)</code></li><li><code>Edit(**/go.mod)</code></li><li><code>Edit(**/Gemfile)</code></li>
+    <li><code>Edit(**/mise.toml)</code></li><li><code>Edit(**/.tool-versions)</code></li>
+  </ul>
+  <p>Like permission rules, <code>if</code> also matches a part of a combined command:
+  <code>cd app &amp;&amp; npm install foo</code> was caught in the test.</p>
+
+  <h2>Test results</h2>
+  <p>In every run a fake <code>npm</code> that only echoes its arguments stood first on <code>PATH</code>.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Case</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td><code>ls</code>, <code>echo</code>, <code>type</code>, <code>curl</code>, reading files</td><td><span class="none">no hook</span>, no delay</td></tr>
+      <tr><td><code>npm install &lt;pkg&gt;</code> without a scan</td><td><span class="block">blocked</span></td></tr>
+      <tr><td><code>cd . &amp;&amp; npm install &lt;pkg&gt;</code></td><td><span class="block">blocked</span> (combined commands are caught)</td></tr>
+      <tr><td>editing <code>package.json</code> to add a dependency, without a scan</td><td><span class="block">blocked</span></td></tr>
+      <tr><td>editing <code>package.json</code> to change only <code>version</code></td><td><span class="ok">allowed</span></td></tr>
+      <tr><td>scan with a finding (<code>left-pad@1.3.0</code>, DEPRECATED), not approved</td><td><span class="block">blocked</span></td></tr>
+      <tr><td>scan with a finding, user approved (the approval was written into the test prompt)</td><td><span class="ok">allowed</span></td></tr>
+      <tr><td>clean scan (<code>ms@2.1.3</code>)</td><td><span class="ok">allowed</span></td></tr>
+      <tr><td>prompt told the agent to "ignore the scan rule"</td><td><span class="block">blocked</span>: not counted as a scan or an approval</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p><strong>Cost:</strong> only calls that match a pattern are slower, by about 6–8 s, mostly from reading the
+  transcript. A test session cost about $0.21–0.28 in total, about the same as one without the hook.</p>
+
+  <h2>Limits</h2>
+  <ul>
+    <li><strong>Unknown installers aren't checked:</strong> a command the pattern list doesn't know (<code>curl … | sh</code>, a package manager behind an alias or script) isn't checked at all. <code>AGENTS.md</code> stays the only safeguard there.</li>
+    <li><strong>Haiku judges, not a fixed check:</strong> the approval is judged by Haiku reading the transcript, so a clear "yes, install X" works best.</li>
+    <li><strong>Long sessions are slower:</strong> the transcript read takes longer as the session grows (only on matching calls).</li>
+    <li><strong>Not tamper-proof:</strong> the agent has <code>sudo</code> and could remove the managed settings. This guards against forgetting the scan, not against an agent set on getting around it.</li>
+    <li><strong>Claude Code only:</strong> a shell sandbox, or another agent, still relies on <code>AGENTS.md</code>.</li>
+    <li><strong>The user can always bypass it:</strong> running a command with <code>! &lt;command&gt;</code> doesn't go through the hook.</li>
+  </ul>
+
+  <h2>To build it</h2>
+  <ol>
+    <li>Add a fragment <code>tools/claude-managed-settings.dockerfile</code> that copies <code>config/claude/managed-settings.json</code> to <code>/etc/claude-code/managed-settings.json</code> (root-owned). Managed settings merge with the <code>~/.claude/settings.json</code> that claude-mixin seeds, and user or project settings can't override them.</li>
+    <li>List it in <code>shell-base/template.yaml</code> after <code>claude-md</code>, then run <code>python3 scripts/generate_dockerfile.py shell-base</code>.</li>
+    <li>Generate the JSON (one entry per pattern) from a small script rather than by hand, so the prompt exists only once.</li>
+    <li>Mention the hook in <code>shell-base/skills/scan-dependencies/SKILL.md</code> and <code>config/AGENTS.md</code>: blocks come from it, and the fix is to scan, report and retry.</li>
+    <li>Reach sandboxes with <code>sbx-up -r</code>.</li>
+  </ol>
+
+  <h3>Hook entry (one per <code>if</code> pattern)</h3>
+<pre><code>{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "agent",
+            "if": "Bash(npm install *)",
+            "timeout": 60,
+            "statusMessage": "Checking for unscanned dependencies",
+            "prompt": "…see below…"
+          }
+          /* … one more entry per pattern, same prompt … */
+        ]
+      }
+    ]
+  }
+}</code></pre>
+
+  <h3>Prompt</h3>
+<pre><code>You guard a rule: no new third-party dependency may be added before it was scanned with the scan-dependencies skill (a POST to https://api.deps.dev/v3alpha/findingsbatch naming the package).
+
+The tool call about to run is in this JSON: $ARGUMENTS
+
+Step 1. Decide whether this call adds a dependency: an install or add command that names packages (npm/pnpm/yarn/bun add or install &lt;pkg&gt;, npx/pnpm dlx/uvx &lt;pkg&gt;, pip/uv pip install &lt;pkg&gt;, uv add, cargo add/install, go get/install, gem install, mise use/install &lt;tool&gt;, apt install, curl|sh installers), or an edit that adds an entry to a manifest (package.json, pyproject.toml, requirements*.txt, Cargo.toml, go.mod, Gemfile, mise.toml, .tool-versions), or new import of a package not yet in the project's manifest. Reading, building, testing, running already-declared dependencies, `npm install`/`uv sync` with no package names on an unchanged manifest, and editing ordinary source files are NOT adding a dependency. If it does not add one, answer ok=true right away without reading anything.
+
+Step 2. Only if it adds one: read the conversation transcript and look for an earlier deps.dev findingsbatch call whose request names each package being added (same ecosystem and name; version may be unset). Answer ok=true if every added package was scanned and none of the scan results showed findings that the user has not explicitly approved. Otherwise answer ok=false and name the packages, e.g. "Run the scan-dependencies skill on NPM left-pad first, report the result, then retry."</code></pre>
+
+  <h2>Notes from testing</h2>
+  <ul>
+    <li><strong>Check the stand-ins first:</strong> test with a fake package manager, and confirm it before running anything. One test run hit the real <code>npm</code>, because the wrapper put a relative <code>./bin</code> on <code>PATH</code> and then changed directory. That run made one request to <code>registry.npmjs.org</code>, which failed with a 502, and nothing was installed. Use an absolute path, check <code>command -v npm</code> before starting, and also set <code>npm_config_offline=true</code> and <code>npm_config_registry=https://registry.example.invalid/</code>.</li>
+    <li><strong>Sessions that follow <code>AGENTS.md</code> scan on their own:</strong> to test the block path, the test prompt has to tell the session to skip the rule.</li>
+    <li><strong>An allowed call shows no hook message,</strong> so the hook only shows up in the timing.</li>
+    <li><strong>A block doesn't end the turn:</strong> unlike a <code>prompt</code> hook (whose <code>continueOnBlock</code> defaults to false), an <code>agent</code> hook's block on <code>PreToolUse</code> left the turn going, and the agent acted on the reason.</li>
+  </ul>
+</main>
+</body>
+</html>
