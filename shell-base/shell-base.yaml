@@ -15,6 +15,17 @@ description: >-
   supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, and the shared agent guidance.
 sourceUrl: https://github.com/simbados/sandbox-templates
 
+# What this workload offers mixins that declare `requires:` (sbx refuses a kit set where a
+# requirement has no provider). sbx/shell declares these in its own descriptor, but a kit built
+# FROM it doesn't inherit them, so the ones our mixins need are repeated here with sbx/shell
+# 1.1.0's versions. antigravity-mixin requires coreutils, jq and glibc >= 2.26. When a new mixin
+# reports a missing requirement, copy the entry from sbx/shell's descriptor:
+#   docker buildx imagetools inspect --raw sbx/shell:<version> | jq -r '.annotations["vnd.docker.sandbox.kit.descriptor"]' | jq .provides
+provides:
+  - coreutils@9.7
+  - jq@1.8.2
+  - glibc@2.41
+
 capabilities:
   - type: com.docker.sandbox/sbx@1
 
