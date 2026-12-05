@@ -58,7 +58,7 @@
       // see "digest updates" in docs/usage/key-concepts/minimum-release-age.md. Raise them
       // without an age check instead; minimumReleaseAge still applies to new versions.
       "matchDatasources": ["docker"],
-      "matchPackageNames": ["sbx/shell", "sbx/claude-mixin"],
+      "matchPackageNames": ["sbx/shell", "sbx/*-mixin"],
       "matchUpdateTypes": ["digest"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
@@ -77,13 +77,13 @@
   ],
   "customManagers": [
     {
-      // Docker's claude-mixin kit (sbx/claude-mixin, a Docker Hardened Image; it replaced
-      // docker/sbx-kit-claude-mixin, which Docker deleted), composed onto shell-base by `bin/sbx-up claude`. The file
-      // holds one `repo:tag@digest` line. Its tags are Claude Code versions (2.1.285), so the
-      // docker versioning picks the newest release and keeps the digest pinned to it.
+      // Docker's agent mixins (sbx/claude-mixin, sbx/antigravity-mixin, ...: Docker Hardened
+      // Images), composed onto shell-base by `bin/sbx-up <agent>` and `sbx-up all`. Each
+      // agents/<agent>.ref holds one `repo:tag@digest` line. Their tags are the agents' versions
+      // (2.1.285), so the docker versioning picks the newest release and keeps the digest pinned to it.
       "customType": "regex",
       "managerFilePatterns": [
-        "/(^|/)claude-mixin\\.ref$/"
+        "/(^|/)agents/[^/]+\\.ref$/"
       ],
       "matchStrings": [
         "(?<depName>[a-z0-9./_-]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"

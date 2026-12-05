@@ -4,9 +4,12 @@
 # Run on the host (where sbx is), from a project directory. Put this repo's bin/ on PATH, or
 # symlink this file into a directory on PATH; it finds the repo through its own location.
 #
-#   sbx-up [-n] [-r] [-y] shell  [PATH] [-- ARGS...]   shell-base + the project's .sbx-kits/ mixins, opens bash
-#   sbx-up [-n] [-r] [-y] claude [PATH] [-- ARGS...]   ... + Docker's claude-mixin, starts Claude Code
-#   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|claude [-- ARGS...]
+#   sbx-up [-n] [-r] [-y] shell   [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/ mixins, opens bash
+#   sbx-up [-n] [-r] [-y] AGENT   [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
+#                                            the agent: claude (Claude Code), antigravity (agy)
+#   sbx-up [-n] [-r] [-y] all     [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash with
+#                                            all of them installed (sandbox <project>-all)
+#   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT [-- ARGS...]
 #                                            throwaway sandbox sealed-<flavor>, or
 #                                            sealed-<flavor>-NAME with -c: an empty workspace, no
 #                                            project mixins; sbx removes the sandbox when the
@@ -21,9 +24,10 @@
 #          unlock, the project to act on. For kit, the
 #          project to copy the template into
 #   ARGS   appended to the workload's launch command (`bash -l`); they replace the defaults
-#          `-l` (a login bash) for shell, `-lc 'claude --permission-mode auto'` for claude
-#          (claude-mixin seeds settings.json with defaultMode bypassPermissions; the flag starts the
-#          session in auto mode instead).
+#          `-l` (a login bash) for shell and all, `-lc '<launch>'` for an agent, from the `launch:`
+#          line of agents/AGENT.ref (`claude --permission-mode auto`: claude-mixin seeds
+#          settings.json with defaultMode bypassPermissions; the flag starts the session in auto
+#          mode instead).
 #   -n     print the commands instead of running them (no prompt)
 #   -y     start without asking: by default sbx-up shows the sandbox, the directory it mounts and
 #          the kits it applies, and waits for a y on the terminal. Required when there is no
@@ -34,8 +38,8 @@
 #   -c     sealed only: name the sandbox, so several sealed sandboxes of one flavor can run at once
 #          (`sbx-up sealed -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
 #   -k     sealed only: keep the sandbox and its workspace when the session ends; the next
-#          `sbx-up sealed -k` with the same flavor and name reattaches to it like shell|claude
-#          do. A later sealed start without -k still removes it and empties the workspace.
+#          `sbx-up sealed -k` with the same flavor and name reattaches to it like the other
+#          flavors do. A later sealed start without -k still removes it and empties the workspace.
 #
 # Before anything changes (sandbox removal, emptying a sealed workspace, locking, sbx), sbx-up
 # asks for confirmation, e.g.:
@@ -59,16 +63,16 @@
 # The agent skills in shell-base/skills/ ship inside shell-base (agent-skill@1), so they change
 # with a rebuild (-r), like the rest of the kit.
 #
-# shell and claude reuse an existing sandbox of the same name (`sbx run --name`, which restarts it
+# shell, all and the agents reuse an existing sandbox of the same name (`sbx run --name`, which restarts it
 # if stopped) and only create one when none exists. sbx keeps the kits a sandbox was created
-# with, so after changes to shell-base, claude-mixin.ref or .sbx-kits/ run with -r: that removes
+# with, so after changes to shell-base, agents/*.ref or .sbx-kits/ run with -r: that removes
 # the sandbox first, and anything installed by hand inside it is gone (put it in .sbx-kits/).
 # sealed always creates a fresh sandbox, except with -k, which reuses a kept one (-r -k rebuilds it
 # from the current kits and keeps its workspace).
 #
 # rebuild-open runs on the host, in Rex (https://www.superlogical.com/rex/docs) or, when rex isn't
 # installed, tmux (all sessions of the default server). It finds every Rex terminal or tmux pane
-# whose foreground process is a `sbx run --name <project>-shell|claude` or a kept
+# whose foreground process is a `sbx run --name <project>-<flavor>` or a kept
 # `sealed-<flavor>[-NAME]` started by sbx-up, lists them and asks once, then in each one stops sbx
 # and types `sbx-up -r -y <flavor> <project>` (or `sbx-up -r -y sealed -k [-c NAME] <flavor>`) into
 # the shell that is left, so the tab or pane keeps its place and attaches to the rebuilt sandbox.
@@ -93,6 +97,8 @@
 #     -- -lc 'claude --permission-mode auto'
 # and `sbx-up sealed claude` runs the same without the project kit, named sealed-claude, on an
 # empty ~/.cache/sbx-up/sealed-claude, with --rm so sbx removes it once Claude Code exits.
+# `sbx-up all` runs shop-all with one --kit per agent (agents/antigravity.ref, agents/claude.ref)
+# and `-- -l`: a bash in which `claude` and `agy` are both installed.
 set -eo pipefail
 
 usage() {
@@ -232,8 +238,9 @@ ask_tty() {
 TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_NAMES=(); TERM_CMDS=()
 
 # Adds a terminal whose foreground process is sbx to the TERM_* arrays, if that sbx is a
-# `sbx run --name <project>-shell|claude` started by sbx-up in <project>, or a kept sealed sandbox
+# `sbx run --name <project>-<flavor>` started by sbx-up in <project>, or a kept sealed sandbox
 # (no --rm) in its workspace; otherwise says why not.
+# <flavor> is shell, all or an agent in agents/.
 #   add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
 #     (ps: sbx run --name shop-claude ...)
 #     =>  TERM_NAMES+=(shop-claude), TERM_CMDS+=('sbx-up -r -y claude /Users/me/projects/shop')
@@ -268,9 +275,10 @@ add_terminal() {
       fi
       ;;
   esac
-  case "$flavor" in shell|claude) ;; *)
-    echo "sbx-up: skipping $name: not started by sbx-up shell|claude" >&2; return 0 ;;
-  esac
+  if ! is_flavor "$flavor"; then
+    echo "sbx-up: skipping $name: $flavor is not an sbx-up flavor (shell, all, $(agent_names | tr '\n' ' ' | sed 's/ $//; s/ /, /g'))" >&2
+    return 0
+  fi
   TERM_SESSIONS+=("$session"); TERM_TARGETS+=("$target"); TERM_PIDS+=("$pid")
   TERM_CWDS+=("$cwd"); TERM_NAMES+=("$name"); TERM_CMDS+=("$cmd")
 }
@@ -428,8 +436,40 @@ copy_template() {
   done
   if [ -n "$copied" ] && [ -z "$DRY_RUN" ]; then
     echo "sbx-up: copied the template to $project/.sbx-kits/" >&2
-    echo "sbx-up: edit .sbx-kits/*/*.yaml, commit it with the project, then run sbx-up shell|claude" >&2
+    echo "sbx-up: edit .sbx-kits/*/*.yaml, commit it with the project, then run sbx-up shell or an agent" >&2
   fi
+}
+
+# Agents are the agents/<name>.ref files: a pinned mixin (`repo:tag@sha256:...`, the line
+# Renovate updates) and a `launch:` line with the command the sandbox starts.
+#   agents/antigravity.ref:  sbx/antigravity-mixin:1.5.25@sha256:2f09...  /  launch: agy
+#     agent_names              =>  antigravity
+#                                  claude
+#     agent_ref antigravity    =>  sbx/antigravity-mixin:1.5.25@sha256:2f09...
+#     agent_launch antigravity =>  agy
+agent_names() {
+  local f
+  for f in "$REPO"/agents/*.ref; do
+    [ -f "$f" ] || continue
+    f="${f##*/}"
+    printf '%s\n' "${f%.ref}"
+  done
+}
+agent_ref() {
+  sed -n 's/^[[:space:]]*\([^#[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)[[:space:]]*$/\1/p' \
+    "$REPO/agents/$1.ref" | head -n 1
+}
+agent_launch() {
+  sed -n 's/^launch:[[:space:]]*//p' "$REPO/agents/$1.ref" | head -n 1
+}
+
+# True for the flavors sbx-up starts: shell, all and every agent.
+is_flavor() {
+  case "$1" in
+    shell|all) return 0 ;;
+    ""|*/*|.*) return 1 ;;
+  esac
+  [ -f "$REPO/agents/$1.ref" ]
 }
 
 DRY_RUN=""
@@ -451,10 +491,6 @@ SEALED=""
 SEALED_NAME=""
 SEALED_KEEP=""
 case "${1:-}" in
-  shell|claude)
-    FLAVOR="$1"
-    shift
-    ;;
   sealed)
     SEALED=1
     shift
@@ -471,7 +507,8 @@ case "${1:-}" in
       esac
     done
     FLAVOR="${1:-}"
-    case "$FLAVOR" in shell|claude) shift ;; *) usage ;; esac
+    is_flavor "$FLAVOR" || usage
+    shift
     ;;
   kit)
     shift
@@ -492,7 +529,11 @@ case "${1:-}" in
     rebuild_open
     exit 0
     ;;
-  *) usage ;;
+  *)
+    is_flavor "${1:-}" || usage
+    FLAVOR="$1"
+    shift
+    ;;
 esac
 
 if [ -n "$SEALED" ]; then
@@ -517,17 +558,35 @@ if [ $# -gt 0 ]; then
   ARGS=("$@")
 fi
 
+# Adds an agent's pinned mixin to KITS.
+#   add_agent_kit claude  =>  KITS+=(--kit sbx/claude-mixin:2.1.333@sha256:13d4...)
+add_agent_kit() {
+  local ref
+  ref="$(agent_ref "$1")"
+  [ -n "$ref" ] || { echo "sbx-up: no repo:tag@sha256:... reference in $REPO/agents/$1.ref" >&2; exit 1; }
+  KITS+=(--kit "$ref")
+}
+
 KITS=()
-if [ "$FLAVOR" = shell ]; then
-  # A login bash, so the login profile runs.
-  [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
-else
-  # claude adds Docker's claude-mixin, pinned in claude-mixin.ref.
-  MIXIN_REF="$(grep -v '^[[:space:]]*\(#\|$\)' "$REPO/claude-mixin.ref" | head -n 1)"
-  [ -n "$MIXIN_REF" ] || { echo "sbx-up: no reference in $REPO/claude-mixin.ref" >&2; exit 1; }
-  KITS+=(--kit "$MIXIN_REF")
-  [ ${#ARGS[@]} -gt 0 ] || ARGS=(-lc 'claude --permission-mode auto')
-fi
+case "$FLAVOR" in
+  shell)
+    # A login bash, so the login profile runs.
+    [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
+    ;;
+  all)
+    # Every agent's mixin, in agents/ order; a login bash to start them from.
+    while IFS= read -r agent; do add_agent_kit "$agent"; done < <(agent_names)
+    [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
+    ;;
+  *)
+    add_agent_kit "$FLAVOR"
+    if [ ${#ARGS[@]} -eq 0 ]; then
+      LAUNCH="$(agent_launch "$FLAVOR")"
+      [ -n "$LAUNCH" ] || { echo "sbx-up: no launch: line in $REPO/agents/$FLAVOR.ref" >&2; exit 1; }
+      ARGS=(-lc "$LAUNCH")
+    fi
+    ;;
+esac
 
 if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
   for dir in "$PROJECT"/.sbx-kits/*/; do
@@ -572,7 +631,7 @@ run cd "$PROJECT"
 
 # Reuse reads the sandbox's kits and workspace from its spec. Kits are left out on purpose: passing
 # a kit with build content would make sbx create the sandbox fresh. ARGS still go along, so
-# `claude` starts Claude Code.
+# an agent flavor starts its agent.
 if [ -n "$REUSE" ]; then
   if [ -n "$SEALED" ]; then
     echo "sbx-up: reusing sandbox $NAME (sbx-up -r sealed -k ... to rebuild it, sealed without -k to start fresh)" >&2

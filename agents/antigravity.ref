@@ -1,0 +1,6 @@
+# Docker's antigravity-mixin (Google Antigravity, the `agy` CLI), pinned by digest; Renovate keeps
+# it current. Without `sbx secret set google`, agy signs in with a Google account (subscription);
+# that login is stored inside the sandbox, unlike the proxy-managed API key.
+# launch: what `sbx-up antigravity` runs in the sandbox (bash -lc '<launch>').
+sbx/antigravity-mixin:1.5.25@sha256:2f09b91a8c90e1abd0f2a19097498b9273e88dc896b10d881885bdebf30c2297
+launch: agy

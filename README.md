@@ -1,8 +1,8 @@
 # sandbox-templates
 
-Reusable Docker Sandboxes (`sbx`) bases for shell and Claude Code, plus `sbx-up`, which
-recreates a project's sandbox from them with the project's own additions. Renovate keeps the
-base image, tool versions and the Claude mixin up to date.
+Reusable Docker Sandboxes (`sbx`) bases for a shell and coding agents (Claude Code, Google
+Antigravity), plus `sbx-up`, which recreates a project's sandbox from them with the project's own
+additions. Renovate keeps the base image, tool versions and the agent mixins up to date.
 
 ## Pieces
 
@@ -12,11 +12,16 @@ base image, tool versions and the Claude mixin up to date.
   (`config/AGENTS.md`), a default helix config (`config/helix/`), the agent skills (`shell-base/skills/`) and a base network allow
   list. sbx builds it from this directory.
   Project-specific tools such as pnpm or uv go in the project's `.sbx-kits/`.
-- `claude-mixin.ref`: Docker's `claude-mixin` kit ([`sbx/claude-mixin`](https://hub.docker.com/r/sbx/claude-mixin),
-  a Docker Hardened Image), pinned by digest. It adds Claude Code, API
-  key / subscription sign-in through the sbx proxy (real credentials stay on the host), session
-  volumes and Claude's allow list on top of shell-base.
-- `bin/sbx-up`: composes shell-base and claude-mixin with a project's mixins and (re)creates the sandbox.
+- `agents/`: one `<agent>.ref` per coding agent: Docker's mixin for it, pinned by digest, and a
+  `launch:` line with the command its sandbox starts. Adding a file adds a flavor to `sbx-up`.
+  - `claude.ref`: [`sbx/claude-mixin`](https://hub.docker.com/r/sbx/claude-mixin) adds Claude
+    Code, API key / subscription sign-in through the sbx proxy (real credentials stay on the host),
+    session volumes and Claude's allow list on top of shell-base.
+  - `antigravity.ref`: [`sbx/antigravity-mixin`](https://hub.docker.com/r/sbx/antigravity) adds
+    Google Antigravity (`agy`) and Google's allow list. With `sbx secret set google` it uses a
+    Gemini API key through the proxy; without one, `agy` signs in with a Google account
+    (subscription), and that login is stored inside the sandbox.
+- `bin/sbx-up`: composes shell-base and the agent mixins with a project's mixins and (re)creates the sandbox.
 - `project-template/`: a starting `.sbx-kits/` for projects.
 
 ## Setup
@@ -24,7 +29,7 @@ base image, tool versions and the Claude mixin up to date.
 On the host (macOS), where `sbx` runs; `sbx-up` doesn't work inside a sandbox.
 
 1. Check that `sbx` works: `sbx version` and `sbx ls`.
-2. Clone this repo. `sbx-up` finds `shell-base/` and `claude-mixin.ref` through its own
+2. Clone this repo. `sbx-up` finds `shell-base/` and `agents/` through its own
    location, so the clone can live anywhere:
 
    ```bash
@@ -71,6 +76,8 @@ From a project directory, on the host:
 ```bash
 sbx-up shell          # shell-base + the project's .sbx-kits/ mixins, opens bash
 sbx-up claude         # ... + claude-mixin, starts Claude Code in auto mode
+sbx-up antigravity    # ... + antigravity-mixin, starts agy
+sbx-up all            # ... + every agent in agents/, opens bash with claude and agy installed
 sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
 sbx-up -y claude      # start without the confirmation prompt
 sbx-up -n claude      # print the sbx commands instead of running them
@@ -84,7 +91,7 @@ sbx-up rebuild-open   # in Rex or tmux: rebuild every open sandbox and reattach 
 ```
 
 `sbx-up rebuild-open` (run on the host, `-n` for a dry run) finds the
-[Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|claude`, or, when
+[Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|all|<agent>`, or, when
 `rex` isn't installed, the tmux panes that do (all sessions of the default tmux server). It asks
 once, then stops each `sbx` and types `sbx-up -r -y <flavor> <project>` into the shell that is
 left, so every tab or pane reattaches to its rebuilt sandbox. Running sessions end. Sealed
@@ -126,7 +133,7 @@ it from the current kits. Anything installed by hand in the old sandbox is gone 
 everything else `sbx rm` removes with it ("all associated resources"); put lasting setup in
 `.sbx-kits/`.
 
-`sbx-up sealed shell|claude` starts a throwaway sandbox named `sealed-<flavor>`.
+`sbx-up sealed shell|all|<agent>` starts a throwaway sandbox named `sealed-<flavor>`.
 It mounts an empty directory (`~/.cache/sbx-up/sealed-<flavor>`) instead of a project and adds no
 project mixins. It runs `sbx run --rm` (sbx 0.47.0 or later), so sbx removes the sandbox when the
 session ends. A sandbox left behind by an interrupted run is removed, and the directory emptied, at
