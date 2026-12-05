@@ -18,13 +18,14 @@ sourceUrl: https://github.com/simbados/sandbox-templates
 # What this workload offers mixins that declare `requires:` (sbx refuses a kit set where a
 # requirement has no provider). sbx/shell declares these in its own descriptor, but a kit built
 # FROM it doesn't inherit them, so the ones our mixins need are repeated here. antigravity-mixin
-# requires coreutils, jq and glibc >= 2.26. A version only where a mixin asks for a minimum:
-# glibc is 2.41 for all of Debian 13 (trixie). When a new mixin reports a missing requirement,
-# look it up in sbx/shell's descriptor:
+# requires coreutils, jq and glibc >= 2.26. sbx needs a version on every entry, but only glibc's
+# is ever compared (the mixin asks for a minimum; Debian 13 keeps glibc at 2.41), so coreutils'
+# and jq's can stay as they are when sbx/shell moves on. When a new mixin reports a missing
+# requirement, copy the entry from sbx/shell's descriptor:
 #   docker buildx imagetools inspect --raw sbx/shell:<version> | jq -r '.annotations["vnd.docker.sandbox.kit.descriptor"]' | jq .provides
 provides:
-  - coreutils
-  - jq
+  - coreutils@9.7
+  - jq@1.8.2
   - glibc@2.41
 
 capabilities:
