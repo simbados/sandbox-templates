@@ -126,10 +126,10 @@ RUN sudo apt-get update && \
 COPY --chown=agent:agent shared/mise-release.asc /tmp/mise-release.asc
 
 RUN set -eu; \
-    MISE_VERSION=2026.12.0; \
+    MISE_VERSION=2026.12.2; \
     case "$(uname -m)" in \
-        x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=b917962e5d89fb23b9b7ae313bcae836b8270f52a8627b2c62451bb36db0615c ;; \
-        aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=bb784e9341029db819b14cbcd18ab3b9ae3741e3b9d8cd7a1eefcbb3c0a9767e ;; \
+        x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=dac16fb5eb713f043378f016d1c0b62119e19023e6a469e56504f0f10cb1bab5 ;; \
+        aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=66c361edebb8c9d348db2772b6d585fbe1d8aaf28bf35786773a5fbe012420f7 ;; \
         *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     MISE_ASSET="mise-v${MISE_VERSION}-${MISE_PLATFORM}"; \
