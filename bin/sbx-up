@@ -485,7 +485,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-REPO="$(repo_root)"
+REPO="${SBX_TEMPLATES_DIR:-$(repo_root)}"
+if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/agents" ]; then
+  echo "sbx-up: no shell-base/ and agents/ in $REPO." >&2
+  echo "  sbx-up finds them through its own location, so run it from the repo's bin/ (on PATH or" >&2
+  echo "  through a symlink), not from a copy, or set SBX_TEMPLATES_DIR to the repo." >&2
+  exit 1
+fi
 
 SEALED=""
 SEALED_NAME=""

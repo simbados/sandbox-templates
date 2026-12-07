@@ -47,6 +47,8 @@ On the host (macOS), where `sbx` runs; `sbx-up` doesn't work inside a sandbox.
 
    or with the repo's `bin/` on `PATH`:
    `echo 'export PATH="$HOME/projects/sandbox-templates/bin:$PATH"' >> ~/.zshrc`.
+   Don't copy it: a copy can't find the repo and stops with an error. If you must, set
+   `SBX_TEMPLATES_DIR` to the clone (e.g. `export SBX_TEMPLATES_DIR=~/projects/sandbox-templates`).
 4. Check: `sbx-up -h` prints the usage, and `sbx-up -n shell` in any directory prints the `sbx`
    commands it would run without running them.
 5. For Claude Code, optionally store an API key once: `sbx secret set anthropic`. Without one,
