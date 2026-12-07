@@ -20,7 +20,7 @@
 COPY --chown=agent:agent keys/mise-release.asc /tmp/mise-release.asc
 
 RUN set -eu; \
-    MISE_VERSION=2026.12.0; \
+    MISE_VERSION=2026.12.2; \
     case "$(uname -m)" in \
         x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=b917962e5d89fb23b9b7ae313bcae836b8270f52a8627b2c62451bb36db0615c ;; \
         aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=bb784e9341029db819b14cbcd18ab3b9ae3741e3b9d8cd7a1eefcbb3c0a9767e ;; \
