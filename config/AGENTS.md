@@ -11,7 +11,7 @@
 
 - In Python projects, never use pip; always use uv for package and dependency management. If uv isn't installed, install it with mise (`mise use uv@<version>` in the project), scanned like any other tool.
 - Before adding, importing or installing any new dependency or tool, you MUST run the `scan-dependencies` skill on it and report the result. The scan comes first, before anything is installed, downloaded, locked (e.g. `mise lock`, `uv lock`) or written to a manifest or lockfile. A clean scan only means no known issues; it is not a guarantee of safety.
-- Once the scan is clean, install the package or tool yourself, without asking, and say what you installed and why. Do not proceed with a dependency the scan flags without explicit user approval.
+- Once the scan is clean, you may install the package or tool without asking; if you do, say what you installed and why. Do not proceed with a dependency the scan flags without explicit user approval.
 - When a missing package or tool would make the job significantly easier, more reliable or faster (e.g. a parser instead of hand-rolled regexes, `jq` instead of string slicing, a converter instead of reimplementing a file format), install it after a clean scan rather than working around it.
 
 ## Network Access
