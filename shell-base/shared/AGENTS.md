@@ -5,6 +5,7 @@
 - You are running inside a Docker Sandbox (`sbx`): an isolated VM running Debian 13 (Docker Hardened Images), as user `agent` (home `/home/agent`) with passwordless `sudo` and a Docker daemon of its own.
 - The project directory (`$WORKSPACE_DIR`) is shared with the user's host and mounted at the same path. Changes there show up on the host immediately; everything else (home directory, system packages, containers) exists only in this sandbox and is lost when it is recreated.
 - Outbound traffic goes through the sandbox proxy (`HTTPS_PROXY`), which enforces the network allow list (see Network Access).
+- The user's host shell is fish (macOS). Write every command the user is to run on the host (e.g. `sbx policy allow …`) in fish syntax: `set -x VAR value` instead of `export VAR=value`, `(cmd)` instead of `$(cmd)`, `; and` / `; or` (or `&&` / `||`, fish 3.0+), and no bash-only constructs such as heredocs. Commands you run yourself inside the sandbox use bash.
 - Real credentials never enter the sandbox. API key variables, if set, hold placeholder values that the proxy swaps for the real key on matching requests; don't print them, copy them elsewhere or ask the user for keys.
 
 ## Package Management
