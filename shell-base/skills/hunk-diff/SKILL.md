@@ -12,7 +12,7 @@ Load the Hunk skill and use it for this review. Run `hunk skill path` to get the
 The user replies to your comments in Hunk (`R` on a comment) or adds their own notes. Hunk does
 not notify you of these, so after posting your comments, watch for them yourself:
 
-1. Start a background watch with the Monitor tool (timeout 30 minutes, the maximum), description
+1. Start a background watch (e.g. Claude's Monitor tool with a 30-minute timeout, or a background shell task), description
    "new Hunk notes from the user", using the script below. It polls the live session every 3
    seconds, stays silent while nothing changes, and prints one JSON line per new or edited user
    note. Run it from the repo the review belongs to.
@@ -21,8 +21,8 @@ not notify you of these, so after posting your comments, watch for them yourself
    parent's anchor, so do not start a new root comment for it. If the note asks for a code change,
    make it, then say so in the reply.
 3. When the watch expires, start it again, until the user says the review is done or the script
-   exits because the Hunk window was closed. Do not poll with `/loop` instead: that runs a full
-   turn every minute even when nothing changed.
+   exits because the Hunk window was closed. Do not poll with a recurring agent loop (like `/loop`):
+   that runs a full turn every minute even when nothing changed.
 
 ```bash
 # Prints each new or edited user note in the live Hunk session as one JSON line, e.g.
