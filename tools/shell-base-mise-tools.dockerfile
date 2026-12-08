@@ -19,3 +19,6 @@ COPY --chown=agent:agent shell-base/mise.toml /home/agent/.config/mise/config.to
 COPY --chown=agent:agent shell-base/mise.lock /home/agent/.config/mise/mise.lock
 
 RUN mise install --locked
+
+# Keep glow image rendering off by default (avoids feeding untrusted Markdown/SVG into image decoders).
+ENV GLOW_IMAGE_PROTOCOL=none

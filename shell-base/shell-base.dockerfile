@@ -178,6 +178,9 @@ COPY --chown=agent:agent mise.lock /home/agent/.config/mise/mise.lock
 
 RUN mise install --locked
 
+# Keep glow image rendering off by default (avoids feeding untrusted Markdown/SVG into image decoders).
+ENV GLOW_IMAGE_PROTOCOL=none
+
 # Ships the global agent guidance (package-manager and network-access rules) so it applies
 # regardless of which project directory a session starts in. The rules live in AGENTS.md so
 # other agents can read them too; CLAUDE.md only imports it (`@AGENTS.md`, resolved relative to
