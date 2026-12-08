@@ -1,32 +1,35 @@
-# Project mixin template
+# Project template (`sbx env`)
 
-Copy `.sbx-kits/` into a project, edit `.sbx-kits/project/project.yaml` (`sbx-up unlock` first if a
-start has locked it), then run from the project
-directory:
+Copy `sbxenv.yaml` (and `.sbx-kits/` if you need custom local mixins) into a project, edit them, then run from the project directory using `sbx env`:
 
-```bash
-sbx-up shell     # shell-base + this project's mixins, opens bash
-sbx-up claude    # ... + Docker's claude-mixin, starts Claude Code
-sbx-up antigravity  # ... + Docker's antigravity-mixin, starts agy (Google Antigravity)
-sbx-up all       # ... + every agent, opens bash with claude and agy installed
+```fish
+# Preview what will be provisioned / mounted
+sbx env plan --name (basename $PWD)-claude \
+  ~/projects/sandbox-templates/envs/base.sbxenv.yaml \
+  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml \
+  ./sbxenv.yaml
+
+# Start or reattach
+sbx env run --name (basename $PWD)-claude \
+  ~/projects/sandbox-templates/envs/base.sbxenv.yaml \
+  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml \
+  ./sbxenv.yaml
 ```
 
-`sbx-up` adds every `.sbx-kits/<name>/` that holds `<name>.yaml` as a mixin (`--kit`), so a project
-can split its additions, e.g. `.sbx-kits/tools/` and `.sbx-kits/net/`. The descriptor must be named after
-its directory.
+*(See the repo `README.md` for a short `fish` function that wraps this into `sbx-proj claude`.)*
 
 ## What goes where
 
 | Need | Where |
 | --- | --- |
-| Hosts the project reaches | `network-policy@1` → `runtime.allow` |
-| apt packages, `mise use`, small setup | `lifecycle@1` → `install` commands (run at every sandbox creation; the hosts they reach go in `install.allow`) |
-| Config files | `lifecycle@1` → `files` |
-| Standalone binaries, slow installs | a `<name>.dockerfile` next to `<name>.yaml` (built once, then cached) |
+| Remote kits (e.g. `sbx/playwright`) | `kits:` in `sbxenv.yaml` |
+| Env vars, ports, `workspace.clone: true` | `sbxenv.yaml` |
+| Hosts the project reaches | `.sbx-kits/<name>/<name>.yaml` (`network-policy@1` → `runtime.allow`) |
+| apt packages, `mise use`, small setup | `.sbx-kits/<name>/<name>.yaml` (`lifecycle@1` → `install`) |
+| Config files | `.sbx-kits/<name>/<name>.yaml` (`lifecycle@1` → `files`) |
+| Standalone binaries, slow installs | `.sbx-kits/<name>/<name>.dockerfile` (built once, cached) |
 
-A mixin's Dockerfile only contributes the files it produces. Download in a build stage and copy
-the result into an empty image, rather than building `FROM` the shell-base image (which would
-pin the base in every project):
+A mixin's Dockerfile only contributes the files it produces. Download in a build stage and copy the result into an empty image:
 
 ```dockerfile
 # .sbx-kits/project/project.dockerfile

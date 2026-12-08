@@ -1,0 +1,20 @@
+# Project sandbox environment file.
+# Copy this file (and .sbx-kits/ if you need custom local mixins) into a project.
+# Tip: Docker recommends keeping sbxenv.yaml outside the writable workspace (or using
+# `workspace: { path: ., clone: true }`) so an agent inside the sandbox cannot edit it.
+schemaVersion: "1"
+workspace: .
+# workspace:
+#   path: .
+#   clone: true   # private git clone inside the microVM (no host .git mutation)
+
+kits:
+  - ./.sbx-kits/project
+  # Add more local or remote kits here as needed:
+  # - sbx/playwright:1.61.1
+
+# env:
+#   NODE_ENV: development
+# ports:
+#   - sandbox: 8787
+#     host: 8787

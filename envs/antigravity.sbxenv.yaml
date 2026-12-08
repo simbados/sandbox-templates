@@ -1,0 +1,6 @@
+# Google Antigravity (`agy`) agent overlay, merged on top of envs/base.sbxenv.yaml.
+# Digest is kept current by Renovate (see renovate.json).
+schemaVersion: "1"
+kits:
+  - sbx/antigravity-mixin:1.5.25@sha256:2f09b91a8c90e1abd0f2a19097498b9273e88dc896b10d881885bdebf30c2297
+cmd: ["-lc", "agy"]

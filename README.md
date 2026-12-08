@@ -1,180 +1,102 @@
-# sandbox-templates
+# sandbox-templates (`sbx env` draft)
 
-Reusable Docker Sandboxes (`sbx`) bases for a shell and coding agents (Claude Code, Google
-Antigravity), plus `sbx-up`, which recreates a project's sandbox from them with the project's own
-additions. Renovate keeps the base image, tool versions and the agent mixins up to date.
+Reusable Docker Sandboxes (`sbx`) base kit and layered `sbxenv.yaml` overlays for project sandboxes (Claude Code, Google Antigravity, plain shell), plus a trimmed `sbx-up` for anonymous/sealed throwaway sandboxes. Renovate keeps the base image, tool versions, and agent mixin digests up to date.
+
+> **Draft note:** Verify on the Mac mini host that your `sbx` version supports `sbx env` and accepts a local v3 workload kit in `envs/base.sbxenv.yaml` (`agent: ../shell-base`) with `sbx env plan`.
 
 ## Pieces
 
-- `shell-base/`: v3 workload kit. Docker's hardened Debian 13 sandbox
-  ([`sbx/shell`](https://hub.docker.com/r/sbx/shell)) with Docker,
-  mise (node, hunk, helix, glow), supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, the shared agent guidance
-  (`config/AGENTS.md`), a default helix config (`config/helix/`), the agent skills (`shell-base/skills/`) and a base network allow
-  list. sbx builds it from this directory.
-  Project-specific tools such as pnpm or uv go in the project's `.sbx-kits/`.
-- `agents/`: one `<agent>.ref` per coding agent: Docker's mixin for it, pinned by digest, and a
-  `launch:` line with the command its sandbox starts. Adding a file adds a flavor to `sbx-up`.
-  - `claude.ref`: [`sbx/claude-mixin`](https://hub.docker.com/r/sbx/claude-mixin) adds Claude
-    Code, API key / subscription sign-in through the sbx proxy (real credentials stay on the host),
-    session volumes and Claude's allow list on top of shell-base.
-  - `antigravity.ref`: [`sbx/antigravity-mixin`](https://hub.docker.com/r/sbx/antigravity) adds
-    Google Antigravity (`agy`) and Google's allow list. With `sbx secret set google` it uses a
-    Gemini API key through the proxy; without one, `agy` signs in with a Google account
-    (subscription), and that login is stored inside the sandbox.
-- `bin/sbx-up`: composes shell-base and the agent mixins with a project's mixins and (re)creates the sandbox.
-- `project-template/`: a starting `.sbx-kits/` for projects.
+- `shell-base/`: v3 workload kit on Docker's hardened Debian 13 sandbox ([`sbx/shell`](https://hub.docker.com/r/sbx/shell)) with Docker, mise (node, hunk, helix, glow), supply-chain presets, shared agent guidance (`config/AGENTS.md`), skills (`shell-base/skills/`), and base network allow list.
+- `envs/`: layered `sbxenv.yaml` files composed with `sbx env` (Compose-style deep merge):
+  - `base.sbxenv.yaml`: `shell-base` workload and default login bash `cmd`.
+  - `claude.sbxenv.yaml`: pinned `sbx/claude-mixin` + `claude --permission-mode auto`.
+  - `antigravity.sbxenv.yaml`: pinned `sbx/antigravity-mixin` + `agy`.
+  - `all.sbxenv.yaml`: every agent mixin + login bash.
+- `project-template/`: starter `sbxenv.yaml` and `.sbx-kits/` for projects.
+- `bin/sbx-up`: kept for **anonymous / sealed** throwaway sandboxes (`sbx run --rm` on an empty cache workspace), reading agent pins from `envs/*.sbxenv.yaml`.
 
-## Setup
+## Project sandboxes (`sbx env`)
 
-On the host (macOS), where `sbx` runs; `sbx-up` doesn't work inside a sandbox.
+From a project directory containing `sbxenv.yaml`, pass the layers in order:
 
-1. Check that `sbx` works: `sbx version` and `sbx ls`.
-2. Clone this repo. `sbx-up` finds `shell-base/` and `agents/` through its own
-   location, so the clone can live anywhere:
+```fish
+# Preview changes (no side effects)
+sbx env plan --name (basename $PWD)-claude \
+  $SBX_TEMPLATES_DIR/envs/base.sbxenv.yaml \
+  $SBX_TEMPLATES_DIR/envs/claude.sbxenv.yaml \
+  ./sbxenv.yaml
 
-   ```bash
-   git clone git@github.com:simbados/sandbox-templates.git ~/projects/sandbox-templates
-   ```
+# Create/start and attach
+sbx env run --name (basename $PWD)-claude \
+  $SBX_TEMPLATES_DIR/envs/base.sbxenv.yaml \
+  $SBX_TEMPLATES_DIR/envs/claude.sbxenv.yaml \
+  ./sbxenv.yaml
 
-3. Put `sbx-up` on `PATH`, either as a symlink into a directory already on it:
-
-   ```bash
-   mkdir -p ~/.local/bin
-   ln -s ~/projects/sandbox-templates/bin/sbx-up ~/.local/bin/sbx-up
-   # only if ~/.local/bin isn't on PATH yet (zsh):
-   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
-   ```
-
-   or with the repo's `bin/` on `PATH`:
-   `echo 'export PATH="$HOME/projects/sandbox-templates/bin:$PATH"' >> ~/.zshrc`.
-   Don't copy it: a copy can't find the repo and stops with an error. If you must, set
-   `SBX_TEMPLATES_DIR` to the clone (e.g. `export SBX_TEMPLATES_DIR=~/projects/sandbox-templates`).
-4. Check: `sbx-up -h` prints the usage, and `sbx-up -n shell` in any directory prints the `sbx`
-   commands it would run without running them.
-5. For Claude Code, optionally store an API key once: `sbx secret set anthropic`. Without one,
-   use `/login` inside Claude Code; the sbx proxy keeps the real tokens on the host either way.
-6. Turn off sbx's model server. This is an sbx setting on the host, so it only needs to be set once:
-
-   ```bash
-   sbx settings set model.server.enabled false
-   sbx daemon restart   # the setting only applies after a daemon restart
-   ```
-
-7. In each project, copy the template mixin and commit it with the project:
-
-   ```bash
-   sbx-up kit            # copies project-template/.sbx-kits/ into the current directory
-   ```
-
-   Make sure `.sbx-kits` isn't matched by a global gitignore (`git check-ignore -v .sbx-kits`).
-
-To update the bases later, `git -C ~/projects/sandbox-templates pull`, then `sbx-up -r` in a
-project rebuilds its sandbox from them (sbx reuses its build cache when nothing changed).
-
-## Usage
-
-From a project directory, on the host:
-
-```bash
-sbx-up shell          # shell-base + the project's .sbx-kits/ mixins, opens bash
-sbx-up claude         # ... + claude-mixin, starts Claude Code in auto mode
-sbx-up antigravity    # ... + antigravity-mixin, starts agy
-sbx-up all            # ... + every agent in agents/, opens bash with claude and agy installed
-sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
-sbx-up -y claude      # start without the confirmation prompt
-sbx-up -n claude      # print the sbx commands instead of running them
-sbx-up shell ~/projects/x -- -lc 'make test'   # other directory, own launch arguments
-sbx-up sealed claude  # throwaway sandbox, see below
-sbx-up sealed -c test claude  # another one next to it, named sealed-claude-test
-sbx-up sealed -k claude  # sealed, but kept after the session; run again to reattach
-sbx-up kit [PATH]     # copy project-template/.sbx-kits/ into a project
-sbx-up unlock [PATH]  # make the locked project files writable again, see below
-sbx-up rebuild-open   # in Rex or tmux: rebuild every open sandbox and reattach its tab
+# Rebuild from updated kits
+sbx env rm -f --name (basename $PWD)-claude ./sbxenv.yaml
+sbx env run ...
 ```
 
-`sbx-up rebuild-open` (run on the host, `-n` for a dry run) finds the
-[Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|all|<agent>`, or, when
-`rex` isn't installed, the tmux panes that do (all sessions of the default tmux server). It asks
-once, then stops each `sbx` and types `sbx-up -r -y <flavor> <project>` into the shell that is
-left, so every tab or pane reattaches to its rebuilt sandbox. Running sessions end. Sealed
-sandboxes kept with `-k` are rebuilt too (`sbx-up -r -y sealed -k [-c NAME] <flavor>`, which keeps
-their workspace); sealed ones without `-k` are skipped, since they start fresh anyway.
+### Fish helper function
 
-Before it changes anything, `sbx-up` shows the sandbox name, whether it creates, reuses or
-recreates it, the directory it mounts and the kits it applies, then waits for `y`:
+Put this in `~/.config/fish/functions/sbx-proj.fish` for short commands (`sbx-proj claude`, `sbx-proj -r claude`, `sbx-proj plan claude`):
 
+```fish
+function sbx-proj
+  set -l repo "$SBX_TEMPLATES_DIR"
+  test -n "$repo"; or set repo "$HOME/projects/sandbox-templates"
+
+  set -l rebuild 0
+  set -l subcmd run
+  while test (count $argv) -gt 0
+    switch $argv[1]
+      case -r
+        set rebuild 1
+        set argv $argv[2..]
+      case plan rm
+        set subcmd $argv[1]
+        set argv $argv[2..]
+      case '*'
+        break
+    end
+  end
+
+  set -l flavor $argv[1]
+  test -n "$flavor"; or set flavor shell
+  set -l rest $argv[2..]
+
+  set -l name (string lower -- (basename $PWD))-$flavor
+  set -l files "$repo/envs/base.sbxenv.yaml"
+  if test "$flavor" != shell
+    set -a files "$repo/envs/$flavor.sbxenv.yaml"
+  end
+  if test -f ./sbxenv.yaml
+    set -a files ./sbxenv.yaml
+  end
+
+  if test $rebuild -eq 1
+    sbx env rm -f --name $name $files
+  end
+  sbx env $subcmd --name $name $files $rest
+end
 ```
-sandbox  shop-claude (create)
-mounts   ~/projects/shop
-kits     ~/projects/sandbox-templates/shell-base
-         sbx/claude-mixin:2.1.330@sha256:ae80...
-         ~/projects/shop/.sbx-kits/project
-locks    .git/hooks .git/config .sbx-kits
-Start? [y/N]
+
+## Anonymous / sealed sandboxes (`sbx-up`)
+
+`bin/sbx-up` is kept specifically for throwaway sandboxes on an empty `~/.cache/sbx-up/sealed-<flavor>` directory with `--rm`:
+
+```fish
+sbx-up claude                 # sealed-claude, removed on exit (--rm)
+sbx-up -c test claude         # sealed-claude-test alongside it
+sbx-up -k claude              # kept after exit; re-run with -k to reattach
+sbx-up -r -k claude           # rebuild kept sealed sandbox (keeps workspace)
+sbx-up -n claude              # dry run
 ```
-
-Any other answer stops it. `-y` skips the question (it's required in scripts, where there is no
-terminal to ask on); `-n` never asks.
-
-The project is mounted writable, so before every start `sbx-up` locks the files the host trusts
-with macOS's immutable flag (`chflags -R uchg`): `.git/hooks` and `.git/config`, which git on the
-Mac would run or obey, and `.sbx-kits/`, which the next sandbox is built from. The flag holds
-through the mount, so nothing in the sandbox can change them; if `chflags` fails, the sandbox
-doesn't start. The Mac can't write them either: to edit a mixin or run something like
-`git push -u`, run `sbx-up unlock` first, and the next start locks them again. While they are
-unlocked, a running sandbox can write them too. A project without `.sbx-kits/` gets an empty one,
-locked as well, so the sandbox can't create one with its own mixins for the next start to use
-(`sbx-up kit` unlocks it to copy the template in). The lock doesn't stop the sandbox from renaming
-`.git` itself and creating a new one, so look at `git status` on the Mac if anything seems off.
-
-The sandbox is named `<project>-<flavor>`, e.g. `<project>-shell` or `<project>-claude`. If it already exists, `sbx-up`
-starts it again (`sbx run --name`, which also restarts a stopped one) and attaches to it; it only
-creates a sandbox when none exists. A sandbox keeps the kits it was created with, so after
-`git pull` here or an edit in `.sbx-kits/`, run `sbx-up -r`: that removes the sandbox and creates
-it from the current kits. Anything installed by hand in the old sandbox is gone then, and so is
-everything else `sbx rm` removes with it ("all associated resources"); put lasting setup in
-`.sbx-kits/`.
-
-`sbx-up sealed shell|all|<agent>` starts a throwaway sandbox named `sealed-<flavor>`.
-It mounts an empty directory (`~/.cache/sbx-up/sealed-<flavor>`) instead of a project and adds no
-project mixins. It runs `sbx run --rm` (sbx 0.47.0 or later), so sbx removes the sandbox when the
-session ends. A sandbox left behind by an interrupted run is removed, and the directory emptied, at
-the next sealed start. Only one of each name can run at a time, since a new one replaces the old;
-`-c NAME` gives a sealed sandbox its own name and directory (`sbx-up sealed -c test claude` runs
-`sealed-claude-test` on `~/.cache/sbx-up/sealed-claude-test`), so several can run side by side.
-`-k` keeps the sandbox and its directory when the session ends (no `--rm`); the next
-`sbx-up sealed -k` with the same flavor and `-c` name reattaches to it, and `sbx-up -r sealed -k`
-rebuilds it from the current kits but keeps its directory. A sealed start without `-k` still replaces it, so give kept ones a `-c` name if you
-also use plain sealed sandboxes of that flavor.
-
-The agent skills in `shell-base/skills/` ship inside shell-base as bundled skills
-(`com.docker.sandbox/agent-skill@1`, sbx 0.48.0 or later), and sbx exposes them at
-`~/.claude/skills` in Claude sandboxes. Like the rest of the kit, a changed skill reaches a sandbox
-with `sbx-up -r`. sbx skips a bundled skill when its host skills store (`sbx skills ls`) already
-holds one of the same name, so remove the copies the old `bin/install-skills` put there once, with `sbx skills rm hunk-diff`
-and `sbx skills rm scan-dependencies`.
-
-`sbx-up kit` copies the template into a project's `.sbx-kits/` and leaves mixins the project
-already has alone.
-
-Claude Code signs in with `/login` inside the sandbox (the proxy keeps the real tokens on the
-host) or with an API key stored once on the host: `sbx secret set anthropic`.
-
-## Project additions
-
-Copy `project-template/.sbx-kits/` into a project with `sbx-up kit`. Each `.sbx-kits/<name>/<name>.yaml` is a v3 mixin:
-allow-listed hosts, install commands and files, and optionally a `<name>.dockerfile` for tools
-that are better built once. See `project-template/README.md`.
 
 ## Changing the bases
 
-`shell-base/shell-base.dockerfile` and `shell-base/shared/` (copies of `config/` and `keys/`,
-because a kit can only use files inside its own directory) are generated from
-`shell-base/template.yaml` and `tools/*.dockerfile`. After editing any of those, or `config/`,
-run `python3 scripts/generate_dockerfile.py`.
+`shell-base/shell-base.dockerfile` and `shell-base/shared/` are generated from `shell-base/template.yaml`, `tools/*.dockerfile`, and `config/`. After editing any of those, run:
 
-## Known limits
-
-- v3 kits can't be combined with v1/v2 kits in one sandbox.
-- Every component of a kit set (`kind: set`) must be a published registry reference, so local
-  kits like these can't be bundled into one.
+```bash
+python3 scripts/generate_dockerfile.py shell-base
+```
