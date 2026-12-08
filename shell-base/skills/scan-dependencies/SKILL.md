@@ -83,6 +83,34 @@ curl -s -X POST https://api.deps.dev/v3alpha/findingsbatch \
    ]}'
 ```
 
+### Step 3: Apply the 7-day minimum release age
+
+deps.dev adds a `COOLDOWN` finding (`"risk": "RISK_HIGH"`) to every version
+released less than 15 days ago; `cooldownContext.end` is the release time plus
+15 days. Our policy is a 7-day minimum release age instead, and it overrides
+deps.dev's 15 days:
+
+*   Release time = `cooldownContext.end` minus 15 days.
+*   Released 7 or more days ago: ignore the `COOLDOWN` finding. It does not
+    count towards CAUTION or BLOCK.
+*   Released less than 7 days ago: BLOCK this version, and say when it becomes
+    usable (release time plus 7 days). Suggest an older version that is past
+    7 days, if there is one, and scan that.
+
+Judge every other finding (advisories, vulnerabilities) as usual; the age rule
+only replaces the `COOLDOWN` finding. To list each version's age in days, pipe
+the response through:
+
+```bash
+# e.g. {"name":"@types/node","version":"26.6.11","ageDays":11.3}  => past 7 days, ignore COOLDOWN
+jq -c '.responses[].findings | (.requestedVersion // .defaultVersion) as $v
+  | $v.findings[]? | select(.type == "COOLDOWN")
+  | {name: $v.versionKey.name, version: $v.versionKey.version,
+     ageDays: (((now - ((.cooldownContext.end | sub("\\.[0-9]+"; "") | fromdateiso8601) - 15*86400)) / 86400) * 10 | floor / 10)}'
+```
+
+A version without a `COOLDOWN` finding is at least 15 days old.
+
 Note that just because a dependency doesn't show up in this list, that doesn't
 mean we are 100% sure that it is safe. CRITICAL: Treat unflagged dependencies
 as having unknown risk levels. You must state clearly that the scanner only
