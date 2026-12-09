@@ -13,7 +13,7 @@ workspace:
 kits:
   - ./.sbx-kits/project
   # Add more local or remote kits here as needed:
-  # - registry.example.invalid/playwright:1.0
+  # - sbx/playwright:1.61.1
 
 # env:
 #   NODE_ENV: development

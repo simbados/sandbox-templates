@@ -22,7 +22,7 @@ sbx env run --name my-project-claude \
 
 | Need | Where |
 | --- | --- |
-| Remote kits (e.g. `registry.example.invalid/playwright:1.0`) | `kits:` in `sbxenv.yaml` |
+| Remote kits (e.g. `sbx/playwright:1.61.1`) | `kits:` in `sbxenv.yaml` |
 | Env vars, ports, `workspace.clone: true` | `sbxenv.yaml` |
 | Hosts the project reaches | `.sbx-kits/<name>/<name>.yaml` (`network-policy@1` → `runtime.allow`) |
 | apt packages, `mise use`, small setup | `.sbx-kits/<name>/<name>.yaml` (`lifecycle@1` → `install`) |
