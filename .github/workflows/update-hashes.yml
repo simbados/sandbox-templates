@@ -23,7 +23,29 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  verify-action-shas:
+    # Gate update-hashes BEFORE any third-party action (even actions/checkout) runs with
+    # contents:write / statuses:write. Uses only git in a run: step so a bumped pin cannot
+    # execute before it is verified against its upstream repository.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'renovate[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch repository without third-party actions
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --quiet --depth=1 origin "${GITHUB_SHA}"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Verify pinned Action SHAs against upstream repositories
+        run: bash .github/scripts/verify-action-shas.sh
+
   update-hashes:
+    needs: verify-action-shas
     # Only ever run against PRs actually opened by the Renovate app, or a manual
     # dispatch (already gated by GitHub's own write-access requirement for that
     # trigger). Prevents an arbitrary fork PR from getting this job to fetch

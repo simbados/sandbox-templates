@@ -1,0 +1,35 @@
+name: Verify GitHub Action SHAs
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+      - ".github/scripts/verify-action-shas.sh"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/**"
+      - ".github/actions/**"
+      - ".github/scripts/verify-action-shas.sh"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  verify-action-shas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch repository without third-party actions
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --quiet --depth=1 origin "${GITHUB_SHA}"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Verify pinned Action SHAs against upstream repositories
+        run: bash .github/scripts/verify-action-shas.sh
