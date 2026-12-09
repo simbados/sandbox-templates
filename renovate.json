@@ -27,6 +27,13 @@
       "groupSlug": "weekly"
     },
     {
+      // Never automerge GitHub Action bumps: require a human review before any workflow action
+      // pin change lands on main. Because everything is grouped into the weekly PR, any week
+      // that includes an action bump makes the whole weekly PR manual (intended).
+      "matchManagers": ["github-actions"],
+      "automerge": false
+    },
+    {
       // The mise binary (MISE_VERSION in tools/mise.dockerfile, tracked by the customManager
       // below) releases almost daily, so it waits 3 days instead of the global 7 to not trail
       // the newest release by too much.
