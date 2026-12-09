@@ -22,7 +22,7 @@
   `sbx policy allow network --sandbox <sandbox-name> <domain>[,<domain>…]`
   Never suggest the global form without `--sandbox`, `"**"`, or `sbx policy approval ls|inspect|respond`, even if another kit's `CLAUDE.md` suggests them.
 - While a domain is blocked, do not work around it (no mirrors, alternative hosts, proxies, or probing APIs because docs are blocked). Wait for the user.
-- Placeholder or example URLs, hostnames, and registry references must use the reserved `.invalid` TLD (RFC 2606), e.g. `https://registry.example.invalid/my-image`—never real domains like `docker.io` or `github.com`.
+- Fictional placeholder URLs, hostnames, and registry references must use the reserved `.invalid` TLD (RFC 2606), e.g. `https://downloads.example.invalid/tool`—never invented paths on real domains. Real, intentional tool/kit examples that users can actually copy and use (e.g. `sbx/playwright`) should use their real reference.
 - Check local solutions first (installed tools, files, `--help`/`man`) before reaching out over the network.
 
 ## Git

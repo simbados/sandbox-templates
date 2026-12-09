@@ -46,6 +46,10 @@ capabilities:
     optional: true
     config:
       path: /usr/share/shell-base/skills/scan-dependencies
+  - type: com.docker.sandbox/agent-skill@1
+    optional: true
+    config:
+      path: /usr/share/shell-base/skills/cross-review
 
   - type: com.docker.sandbox/network-policy@1
     config:
