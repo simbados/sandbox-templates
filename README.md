@@ -14,49 +14,48 @@ Reusable Docker Sandboxes (`sbx`) base kit (`shell-base/`) and layered `sbxenv.y
    git clone git@github.com:simbados/sandbox-templates.git ~/projects/sandbox-templates
    fish_add_path "$HOME/projects/sandbox-templates/bin"
    ```
-3. Create `~/.sbxenv.yaml` pointing to `shell-base` (use an absolute path; a plain copy of `envs/base.sbxenv.yaml` breaks `../shell-base`):
+3. Create `~/.sbxenv.yaml` pointing to `shell-base` with an absolute path (a plain copy of `envs/base.sbxenv.yaml` breaks its relative `../shell-base` path):
    ```yaml
    schemaVersion: "1"
    agent: /Users/me/projects/sandbox-templates/shell-base
    cmd: ["-l"]
    ```
-   *(Or symlink it: `ln -s ~/projects/sandbox-templates/envs/base.sbxenv.yaml ~/.sbxenv.yaml`.)*
 4. *(Optional)* Add `sbx-proj` to `~/.config/fish/functions/sbx-proj.fish` (below) for short multi-layer commands.
 
 ## How to use it
 
-Copy `project-template/sbxenv.yaml` (and `.sbx-kits/` if needed) into a project, then run from the project directory:
+Copy `project-template/sbxenv.yaml` (and `.sbx-kits/` if needed) into a project, then run from the project directory. Files merge left-to-right (**base → project → agent layers**):
 
 ```fish
 # Base (shell-base) + project only — opens bash
 sbx env run
 
 # Stack one or more agent/tool layers from envs/ (with sbx-proj)
-sbx-proj claude              # base + project + Claude Code
-sbx-proj antigravity         # base + project + Antigravity (agy)
-sbx-proj claude opencode     # stack multiple layers
-sbx-proj -r claude           # rebuild from updated kits
-sbx-proj plan claude         # preview without running
+sbx-proj claude                  # base + project + Claude Code
+sbx-proj antigravity             # base + project + Antigravity (agy)
+sbx-proj claude antigravity      # stack multiple layers (or future envs/<name>.sbxenv.yaml)
+sbx-proj -r claude               # rebuild from updated kits
+sbx-proj plan claude             # preview without running
 ```
 
 Without `sbx-proj`, pass the files directly (explicit paths skip `~/.sbxenv.yaml`, so list it first):
 ```fish
-sbx env run --name (basename $PWD)-claude ~/.sbxenv.yaml ./sbxenv.yaml ~/projects/sandbox-templates/envs/claude.sbxenv.yaml
+sbx env run --name my-project-claude ~/.sbxenv.yaml ./sbxenv.yaml ~/projects/sandbox-templates/envs/claude.sbxenv.yaml
 ```
 
 ### Throwaway sealed sandboxes (`sbx-up`)
-Runs on an empty `~/.cache/sbx-up/sealed-<flavor>` directory with `--rm` (no project mounted):
+Runs on an empty `~/.cache/sbx-up/sealed-<flavor>` directory with `--rm` (no project mounted; `sealed` keyword is required so it can't be confused with a project launch):
 ```fish
-sbx-up claude                # removed on exit
-sbx-up -c test claude        # named sealed-claude-test
-sbx-up -k claude             # keep after exit; -r -k to rebuild
+sbx-up sealed claude                # removed on exit
+sbx-up sealed -c test claude        # named sealed-claude-test
+sbx-up sealed -k claude             # keep after exit; -r -k to rebuild
 ```
 
 ## Layout
 
 - `shell-base/` — Debian 13 sandbox (`sbx/shell`) + Docker, `mise` (node, hunk, helix, glow), supply-chain presets, `config/AGENTS.md`, skills, and base network allow list.
 - `envs/` — composable `sbxenv.yaml` layers (`base`, `claude`, `antigravity`, `all`). Add a new agent by adding `envs/<name>.sbxenv.yaml` (Renovate keeps digests pinned).
-- `project-template/` — starter `sbxenv.yaml` and `.sbx-kits/`.
+- `project-template/` — starter `sbxenv.yaml` (defaults to `workspace.clone: true` to protect host `.git/`) and `.sbx-kits/`.
 - `bin/sbx-up` — launcher for sealed throwaway sandboxes.
 
 After editing `shell-base/template.yaml`, `tools/*.dockerfile`, or `config/`, regenerate with:
@@ -89,8 +88,11 @@ function sbx-proj
     else; set -a layers $arg; end
   end
 
+  set -l base (string lower -- (basename $PWD) | string replace -ra '[^a-z0-9.-]+' '-' | string trim -c '-')
+  test -n "$base"; or set base project
   set -l suffix (string join '-' -- $layers); test -n "$suffix"; or set suffix shell
-  set -l name (string lower -- (basename $PWD))-$suffix
+  set -l name "$base-$suffix"
+
   set -l files "$repo/envs/base.sbxenv.yaml"
   test -f ./sbxenv.yaml; and set -a files ./sbxenv.yaml
   for layer in $layers
@@ -98,7 +100,9 @@ function sbx-proj
     set -a files "$repo/envs/$layer.sbxenv.yaml"
   end
 
-  test $rebuild -eq 1; and sbx env rm -f --name $name $files
+  if test $rebuild -eq 1 -a "$subcmd" = run
+    sbx env rm -f --name $name $files
+  end
   sbx env $subcmd --name $name $files $passthrough
 end
 ```

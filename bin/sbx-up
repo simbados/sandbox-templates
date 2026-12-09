@@ -4,7 +4,7 @@
 # Project sandboxes use `sbx env` directly (see README.md). This script is kept for anonymous /
 # sealed sandboxes on an empty workspace with `--rm`, which `sbx env` does not cover natively.
 #
-#   sbx-up [-n] [-r] [-y] [sealed] [-k] [-c NAME] shell|all|AGENT [-- ARGS...]
+#   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT [-- ARGS...]
 #
 #   AGENT  any agent overlay in envs/ (e.g. claude, antigravity)
 #   ARGS   appended to the workload's launch command (`bash -l`); replaces the default from envs/
@@ -12,7 +12,7 @@
 #   -y     start without confirmation (required when there is no terminal to ask on)
 #   -r     rebuild: remove a kept (-k) sandbox and create it again (keeps its workspace)
 #   -c     name suffix so multiple sealed sandboxes of one flavor can run side by side
-#          (`sbx-up -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
+#          (`sbx-up sealed -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
 #   -k     keep the sandbox and workspace on exit (no --rm); re-running with -k reattaches
 set -eo pipefail
 
@@ -21,6 +21,9 @@ usage() {
   exit "${1:-2}"
 }
 
+# Follows symlinks to this script, then returns the repo root (the parent of bin/).
+#   /usr/local/bin/sbx-up -> ~/projects/sandbox-templates/bin/sbx-up
+#   => ~/projects/sandbox-templates
 repo_root() {
   local src="${BASH_SOURCE[0]}" dir
   while [ -L "$src" ]; do
@@ -31,10 +34,15 @@ repo_root() {
   cd -P "$(dirname "$src")/.." && pwd
 }
 
+# Turns a string into a valid part of an sbx sandbox name (letters, digits, hyphens and periods,
+# starting with a letter or digit); prints nothing if no such character is left.
+#   My Shop_2  =>  my-shop-2
 slug() {
   printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.\n-' '-' | sed 's/^[^a-z0-9]*//; s/-\{2,\}/-/g; s/-$//'
 }
 
+# Shortens a path under $HOME for display.
+#   /Users/me/projects/shop  =>  ~/projects/shop
 tilde() {
   case "$1" in
     "$HOME") printf '~\n' ;;
@@ -69,12 +77,16 @@ ask_tty() {
 }
 
 # Reads pinned mixin refs (`- repo:tag@sha256:...`) from envs/<flavor>.sbxenv.yaml.
+#   env_kit_refs claude  =>  sbx/claude-mixin:2.1.333@sha256:13d4...
+#   env_kit_refs all     =>  sbx/antigravity-mixin:... (one per line)
 env_kit_refs() {
   sed -n 's/^[[:space:]]*-[[:space:]]*\([^#[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)[[:space:]]*$/\1/p' \
     "$REPO/envs/$1.sbxenv.yaml"
 }
 
 # Reads the launch command from `cmd: ["-lc", "..."]` in envs/<flavor>.sbxenv.yaml.
+#   env_launch_cmd claude       =>  claude --permission-mode auto
+#   env_launch_cmd antigravity  =>  agy
 env_launch_cmd() {
   sed -n 's/^[[:space:]]*cmd:[[:space:]]*\["-lc",[[:space:]]*"\([^"]*\)"\][[:space:]]*$/\1/p' \
     "$REPO/envs/$1.sbxenv.yaml" | head -n 1
@@ -99,7 +111,7 @@ confirm() {
     printf 'sandbox  %s (%s)\n' "$NAME" "$action"
     printf 'mounts   %s\n' "$(tilde "$PROJECT")"
     if [ -n "$REUSE" ]; then
-      printf 'kits     as created (sbx-up -r -k to apply the current ones)\n'
+      printf 'kits     as created (sbx-up -r sealed -k to apply the current ones)\n'
     else
       for item in "$REPO/shell-base" "${KITS[@]}"; do
         [ "$item" != "--kit" ] || continue
@@ -122,14 +134,6 @@ while [ $# -gt 0 ]; do
     -n) DRY_RUN=1; shift ;;
     -r) REBUILD=1; shift ;;
     -y) YES=1; shift ;;
-    -k) SEALED_KEEP=1; shift ;;
-    -c)
-      [ $# -ge 2 ] || usage
-      SEALED_NAME="$(slug "$2")"
-      [ -n "$SEALED_NAME" ] || { echo "sbx-up: not a usable sandbox name: $2" >&2; exit 1; }
-      shift 2
-      ;;
-    sealed) shift ;;
     -h|--help) usage 0 ;;
     *) break ;;
   esac
@@ -142,6 +146,27 @@ if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/envs" ]; then
   echo "  Set SBX_TEMPLATES_DIR to the sandbox-templates repo." >&2
   exit 1
 fi
+
+# Require the explicit `sealed` keyword so `sbx-up claude` in a project directory never silently
+# launches a throwaway --rm sandbox on an empty cache directory.
+if [ "${1:-}" != sealed ]; then
+  echo "sbx-up: project sandboxes now use \`sbx env run\` (or \`sbx-proj\`); pass \`sealed\` for anonymous sandboxes" >&2
+  usage
+fi
+shift
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -k) SEALED_KEEP=1; shift ;;
+    -c)
+      [ $# -ge 2 ] || usage
+      SEALED_NAME="$(slug "$2")"
+      [ -n "$SEALED_NAME" ] || { echo "sbx-up: not a usable sandbox name: $2" >&2; exit 1; }
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
 
 FLAVOR="${1:-}"
 is_flavor "$FLAVOR" || usage
@@ -177,8 +202,9 @@ case "$FLAVOR" in
     ;;
 esac
 
+# Query existing sandboxes even in -n dry-run mode (read-only) so -n -k / -n -r -k match real runs.
 EXISTS=""
-if [ -z "$DRY_RUN" ]; then
+if command -v sbx >/dev/null 2>&1; then
   if ! SBX_LIST="$(sbx ls -q)"; then
     echo "sbx-up: failed to query sandboxes (is sbx running?)" >&2
     exit 1
@@ -186,6 +212,9 @@ if [ -z "$DRY_RUN" ]; then
   if printf '%s\n' "$SBX_LIST" | grep -qxF "$NAME"; then
     EXISTS=1
   fi
+elif [ -z "$DRY_RUN" ]; then
+  echo "sbx-up: sbx not found on PATH" >&2
+  exit 1
 fi
 
 REUSE=""
@@ -200,7 +229,7 @@ run mkdir -p "$PROJECT"
 run cd "$PROJECT"
 
 if [ -n "$REUSE" ]; then
-  echo "sbx-up: reusing sandbox $NAME (sbx-up -r -k ... to rebuild, omit -k to start fresh)" >&2
+  echo "sbx-up: reusing sandbox $NAME (sbx-up -r sealed -k ... to rebuild, omit -k to start fresh)" >&2
   CMD=(sbx run --name "$NAME")
   [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")
   if [ -n "$DRY_RUN" ]; then run "${CMD[@]}"; exit 0; fi

@@ -1,28 +1,28 @@
 # Project template (`sbx env`)
 
-Copy `sbxenv.yaml` (and `.sbx-kits/` if you need custom local mixins) into a project, edit them, then run from the project directory using `sbx env`:
+Copy `sbxenv.yaml` (and `.sbx-kits/` if you need custom local mixins) into a project, edit them, then run from the project directory using `sbx env` (merge order: base → project → agent layers):
 
 ```fish
 # Preview what will be provisioned / mounted
-sbx env plan --name (basename $PWD)-claude \
-  ~/projects/sandbox-templates/envs/base.sbxenv.yaml \
-  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml \
-  ./sbxenv.yaml
+sbx env plan --name my-project-claude \
+  ~/.sbxenv.yaml \
+  ./sbxenv.yaml \
+  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml
 
 # Start or reattach
-sbx env run --name (basename $PWD)-claude \
-  ~/projects/sandbox-templates/envs/base.sbxenv.yaml \
-  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml \
-  ./sbxenv.yaml
+sbx env run --name my-project-claude \
+  ~/.sbxenv.yaml \
+  ./sbxenv.yaml \
+  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml
 ```
 
-*(See the repo `README.md` for a short `fish` function that wraps this into `sbx-proj claude`.)*
+*(See the repo `README.md` for the `sbx-proj` fish helper that handles slugging and layer paths automatically.)*
 
 ## What goes where
 
 | Need | Where |
 | --- | --- |
-| Remote kits (e.g. `sbx/playwright`) | `kits:` in `sbxenv.yaml` |
+| Remote kits (e.g. `registry.example.invalid/playwright:1.0`) | `kits:` in `sbxenv.yaml` |
 | Env vars, ports, `workspace.clone: true` | `sbxenv.yaml` |
 | Hosts the project reaches | `.sbx-kits/<name>/<name>.yaml` (`network-policy@1` → `runtime.allow`) |
 | apt packages, `mise use`, small setup | `.sbx-kits/<name>/<name>.yaml` (`lifecycle@1` → `install`) |

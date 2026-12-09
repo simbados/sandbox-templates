@@ -1,10 +1,9 @@
 # syntax=docker/sandbox-kit:3
 #
-# Project mixin for sbx-up (github.com/simbados/sandbox-templates). Copy this repo's
-# project-template/.sbx-kits/ into a project; `sbx-up shell|claude` adds every .sbx-kits/<name>/
-# that holds <name>.yaml with --kit, on top of shell-base. sbx-up locks .sbx-kits/ read-only before
-# every start; run `sbx-up unlock` before editing, then `sbx-up -r` to recreate the sandbox with the
-# change, since a sandbox keeps the kits it was created with.
+# Project mixin for `sbx env` (github.com/simbados/sandbox-templates). Copy this repo's
+# project-template/sbxenv.yaml and project-template/.sbx-kits/ into a project; list each
+# .sbx-kits/<name> directory under `kits:` in sbxenv.yaml. After editing, recreate the sandbox
+# (`sbx env rm -f ...` then `sbx env run ...`, or `sbx-proj -r ...`) so the new kit takes effect.
 #
 # shell-base already allows apt (Debian, dhi.io), GitHub, nodejs.org, npm, PyPI and Docker Hub at
 # runtime; list only what this project needs on top.
