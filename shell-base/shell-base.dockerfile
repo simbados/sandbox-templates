@@ -241,6 +241,12 @@ COPY --chown=agent:agent shared/agent-notify.ts /home/agent/.config/hunk/extensi
 # any discovery directory, since sbx assembles those itself.
 COPY skills /usr/share/shell-base/skills
 
+# Antigravity (agy) does not declare com.docker.sandbox/agent-skills@1, so sbx only exposes the
+# bundled skills above to Claude (~/.claude/skills). Symlink them into agy's global skills
+# directory (~/.gemini/config/skills) so agy discovers them too.
+RUN mkdir -p /home/agent/.gemini/config && \
+    ln -sfn /usr/share/shell-base/skills /home/agent/.gemini/config/skills
+
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the
 # workload with the image's ENTRYPOINT plus any arguments after `--`. sbx/shell's own entrypoint
 # is `bash -c 'exec "$@"' bash`, which expects a whole command, but sbx-up passes bash options

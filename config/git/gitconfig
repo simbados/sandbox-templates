@@ -7,6 +7,15 @@
 [commit]
 	gpgsign = false
 
+# Host checkouts use SSH remotes (`git@github.com:...`), while the sandbox has no SSH keys and
+# authenticates to GitHub over HTTPS via the sbx proxy (`GH_TOKEN` holds a proxy sentinel).
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/
+
+[credential "https://github.com"]
+	helper = "!f() { test \"$1\" = get && [ -n \"${GH_TOKEN:-}\" ] && printf 'username=x-access-token\\npassword=%s\\n' \"$GH_TOKEN\"; }; f"
+
 [alias]
 	s = status
 	c = commit
