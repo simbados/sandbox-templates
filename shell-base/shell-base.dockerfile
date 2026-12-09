@@ -212,8 +212,9 @@ ENV EDITOR=hx VISUAL=hx
 # ~/.gitconfig at runtime cannot replace it (values set there still win). Kit mode flattens COPY sources into
 # shared/ by file name, so this name must stay unique there.
 # mkdir first so ~/.config/git is agent-owned rather than created root-owned by COPY.
-RUN mkdir -p ~/.config/git
+RUN mkdir -p ~/.config/git ~/.local/bin
 COPY --chown=agent:agent shared/gitconfig /home/agent/.config/git/config
+COPY --chown=agent:agent --chmod=0755 shared/gh-push-verified /home/agent/.local/bin/gh-push-verified
 
 # Debian's git pages through `pager` (as do man and others), a link to less that the package's setup
 # script normally registers. The base image installs packages without running those scripts, so
