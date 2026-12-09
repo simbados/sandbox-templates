@@ -9,7 +9,7 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
 - `shell-base/`: v3 workload kit. Docker's hardened Debian 13 sandbox
   ([`sbx/shell`](https://hub.docker.com/r/sbx/shell)) with Docker,
   mise (node, hunk, helix, glow), supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, the shared agent guidance
-  (`config/AGENTS.md`), a default helix config (`config/helix/`), the agent skills (`shell-base/skills/`) and a base network allow
+  (`shell-base/config/AGENTS.md`), a default helix config (`shell-base/config/helix/`), the agent skills (`shell-base/skills/`) and a base network allow
   list. sbx builds it from this directory.
   Project-specific tools such as pnpm or uv go in the project's `.sbx-kits/`.
 - `agents/`: one `<agent>.ref` per coding agent: Docker's mixin for it, pinned by digest, and a
@@ -166,12 +166,12 @@ Copy `project-template/.sbx-kits/` into a project with `sbx-up kit`. Each `.sbx-
 allow-listed hosts, install commands and files, and optionally a `<name>.dockerfile` for tools
 that are better built once. See `project-template/README.md`.
 
-## Changing the bases
+## Changing the base
 
-`shell-base/shell-base.dockerfile` and `shell-base/shared/` (copies of `config/` and `keys/`,
-because a kit can only use files inside its own directory) are generated from
-`shell-base/template.yaml` and `tools/*.dockerfile`. After editing any of those, or `config/`,
-run `python3 scripts/generate_dockerfile.py`.
+Edit `shell-base/shell-base.dockerfile`, `shell-base/shell-base.yaml`, `shell-base/mise.toml`,
+`shell-base/config/`, or `shell-base/skills/` directly—there is no Dockerfile generator step.
+After changing tool versions in `shell-base/mise.toml`, refresh `shell-base/mise.lock` with
+`mise lock --platform linux-x64,linux-arm64` inside `shell-base/`.
 
 ## Known limits
 

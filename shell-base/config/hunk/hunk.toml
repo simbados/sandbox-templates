@@ -1,4 +1,4 @@
-# Default hunk config, installed as ~/.config/hunk/config.toml by tools/hunk-config.dockerfile.
+# Default hunk config, installed as ~/.config/hunk/config.toml by shell-base.dockerfile.
 # A repo's own .hunk/config.toml overrides it; keys: https://www.hunk.dev/docs/reference/config/
 #
 # The built-in default theme "terminal" reads the terminal's palette, but through sbx and tmux that

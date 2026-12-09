@@ -2,8 +2,7 @@
 #
 # v3 workload kit for the shell-base sandbox. Build and run it from the repo root with:
 #   sbx create --name <name> ./shell-base          (or `sbx run ... ./shell-base [PATH]`)
-# sbx builds this directory with shell-base.dockerfile, which is generated - edit
-# template.yaml / tools/*.dockerfile and run `python3 scripts/generate_dockerfile.py shell-base`.
+# sbx builds this directory directly from shell-base.dockerfile.
 #
 # The allow list below is the sandbox's runtime egress on top of the global policy: hosts every
 # project needs. Project-specific hosts belong in a project mixin (--kit), not here.
@@ -31,7 +30,7 @@ provides:
 capabilities:
   - type: com.docker.sandbox/sbx@1
 
-  # Agent skills bundled in the image (shell-base/skills/, tools/agent-skills.dockerfile), one entry
+  # Agent skills bundled in the image (shell-base/skills/, copied by shell-base.dockerfile), one entry
   # per skill directory. sbx (0.48.0+) exposes each at <destination>/<name> in every skills
   # directory a kit in the sandbox declares; claude-mixin declares /home/agent/.claude/skills.
   # Optional, because a plain shell sandbox declares no skills directory and would otherwise

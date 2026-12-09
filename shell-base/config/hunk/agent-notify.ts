@@ -1,5 +1,5 @@
 // Hunk extension, installed as ~/.config/hunk/extensions/agent-notify.ts by
-// tools/hunk-config.dockerfile: tells you when the agent comments or replies in a live review,
+// shell-base.dockerfile: tells you when the agent comments or replies in a live review,
 // and jumps to its latest note.
 //   agent runs `hunk session comment add --reply-to user:… --summary "Fixed"`
 //   => toast "Agent replied: Fixed" at the bottom of Hunk, plus a terminal bell, which tmux shows
