@@ -70,11 +70,6 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ],
-  "dockerfile": {
-    "managerFilePatterns": [
-      "/(^|/)shell-base\\.dockerfile$/"
-    ]
-  },
   "customManagers": [
     {
       // Docker's agent mixins (sbx/claude-mixin, sbx/antigravity-mixin, ...: Docker Hardened
