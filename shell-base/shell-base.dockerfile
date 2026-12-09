@@ -1,8 +1,6 @@
-# GENERATED FILE - do not edit directly.
-#
-# Edit the fragments in tools/ (and this kit's template.yaml), then regenerate with:
-#   python3 scripts/generate_dockerfile.py shell-base
-
+# Docker's hardened shell sandbox (Debian 13, Docker engine included): https://hub.docker.com/r/sbx/shell
+# Layer order is build-cache order: slow, rarely changing steps (apt, mise, mise install) come first,
+# and small, often edited files (config, agent guidance, skills) come last.
 FROM sbx/shell:1.1.0@sha256:c7879526bf4198df93ba9adcd000225592d161bc831f310989adb00aaa267ff0
 
 # The base image ships the agent user; switch to it before ~ is touched below.
@@ -104,9 +102,9 @@ RUN sudo apt-get update && \
       -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold && \
     sudo rm -rf /var/lib/apt/lists/*
 
-# mise (https://mise.jdx.dev) installs the image's tools, configured via shell-base/mise.toml (see
-# tools/shell-base-mise-tools.dockerfile). mise itself comes from GitHub Releases, GPG-verified
-# against mise's release-signing key - deliberately not `curl | sh`.
+# mise (https://mise.jdx.dev) installs the image's tools, configured via shell-base/mise.toml.
+# mise itself comes from GitHub Releases, GPG-verified against mise's release-signing key -
+# deliberately not `curl | sh`.
 #
 # keys/mise-release.asc fingerprint 24853EC9F655CE80B48E6C3A8B81C9D17413A06D - confirmed against
 # two independent sources: https://mise.jdx.dev/installing-mise.html quotes this exact fingerprint
@@ -123,7 +121,7 @@ RUN sudo apt-get update && \
 # so a build always gets the exact same reviewed bytes rather than "whatever is currently signed".
 #
 # Requires curl and gnupg, which the base image ships.
-COPY --chown=agent:agent shared/mise-release.asc /tmp/mise-release.asc
+COPY --chown=agent:agent keys/mise-release.asc /tmp/mise-release.asc
 
 RUN set -eu; \
     MISE_VERSION=2026.12.2; \
@@ -156,8 +154,7 @@ RUN set -eu; \
 # https://mise.jdx.dev/dev-tools/shims.html.
 ENV PATH="/home/agent/.local/share/mise/shims:/home/agent/.local/bin:$PATH"
 
-# Installs this image's tools as declared in shell-base/mise.toml (see that file for the list and
-# tools/mise.dockerfile for how the mise binary itself gets here). shell-base/mise.lock pins exact
+# Installs this image's tools as declared in shell-base/mise.toml. shell-base/mise.lock pins exact
 # reviewed checksums/provenance so `mise install` doesn't re-resolve against live upstream
 # metadata on every build; .github/workflows/update-hashes.yml keeps it refreshed going forward.
 #
@@ -186,7 +183,7 @@ ENV GLOW_IMAGE_PROTOCOL=none
 # other agents can read them too; CLAUDE.md only imports it (`@AGENTS.md`, resolved relative to
 # CLAUDE.md), which is why both files must land in the same directory.
 RUN mkdir -p ~/.claude
-COPY --chown=agent:agent shared/CLAUDE.md shared/AGENTS.md /home/agent/.claude/
+COPY --chown=agent:agent config/CLAUDE.md config/AGENTS.md /home/agent/.claude/
 
 # Claude Code's classic renderer instead of its fullscreen one, which became the default when the
 # `tui` setting is unset. Fullscreen captures the mouse, so drags no longer reach tmux copy mode
@@ -196,11 +193,10 @@ COPY --chown=agent:agent shared/CLAUDE.md shared/AGENTS.md /home/agent/.claude/
 ENV CLAUDE_CODE_NO_FLICKER=0
 
 # Ships a default helix config (theme) as the user-level config in ~/.config/helix/, so it applies
-# in every project; a project's own .helix/ still overrides it. Kit mode flattens COPY sources into
-# shared/ by file name, so this name must stay unique there.
+# in every project; a project's own .helix/ still overrides it.
 # mkdir first so ~/.config/helix is agent-owned rather than created root-owned by COPY.
 RUN mkdir -p ~/.config/helix
-COPY --chown=agent:agent shared/config.toml /home/agent/.config/helix/config.toml
+COPY --chown=agent:agent config/helix/config.toml /home/agent/.config/helix/config.toml
 
 # Make helix (installed via mise, see shell-base/mise.toml) the default editor for git, sudoedit
 # etc. A Docker ENV rather than an `export` in ~/.bashrc, so it reaches every
@@ -209,12 +205,11 @@ ENV EDITOR=hx VISUAL=hx
 
 # Ships a default git config (identity, unsigned commits, aliases) as the user-level config. It goes
 # to git's XDG path ~/.config/git/config rather than ~/.gitconfig, so anything that writes
-# ~/.gitconfig at runtime cannot replace it (values set there still win). Kit mode flattens COPY sources into
-# shared/ by file name, so this name must stay unique there.
+# ~/.gitconfig at runtime cannot replace it (values set there still win).
 # mkdir first so ~/.config/git is agent-owned rather than created root-owned by COPY.
 RUN mkdir -p ~/.config/git ~/.local/bin
-COPY --chown=agent:agent shared/gitconfig /home/agent/.config/git/config
-COPY --chown=agent:agent --chmod=0755 shared/gh-push-verified /home/agent/.local/bin/gh-push-verified
+COPY --chown=agent:agent config/git/gitconfig /home/agent/.config/git/config
+COPY --chown=agent:agent --chmod=0755 config/git/gh-push-verified /home/agent/.local/bin/gh-push-verified
 
 # Debian's git pages through `pager` (as do man and others), a link to less that the package's setup
 # script normally registers. The base image installs packages without running those scripts, so
@@ -223,17 +218,15 @@ COPY --chown=agent:agent --chmod=0755 shared/gh-push-verified /home/agent/.local
 RUN sudo ln -sf /usr/bin/less /usr/local/bin/pager
 
 # Ships a default hunk config (theme, view settings) as the user-level config in ~/.config/hunk/,
-# so it applies in every project; a repo's own .hunk/config.toml still overrides it. Kit mode
-# flattens COPY sources into shared/ by file name, so the source is hunk.toml, not config.toml
-# (helix already uses that name).
+# so it applies in every project; a repo's own .hunk/config.toml still overrides it.
 # mkdir first so ~/.config/hunk is agent-owned rather than created root-owned by COPY.
 RUN mkdir -p ~/.config/hunk
-COPY --chown=agent:agent shared/hunk.toml /home/agent/.config/hunk/config.toml
+COPY --chown=agent:agent config/hunk/hunk.toml /home/agent/.config/hunk/config.toml
 
 # Extension that shows a toast and rings the terminal bell when the agent comments or replies in a
 # live review (see the file's header).
 RUN mkdir -p ~/.config/hunk/extensions
-COPY --chown=agent:agent shared/agent-notify.ts /home/agent/.config/hunk/extensions/agent-notify.ts
+COPY --chown=agent:agent config/hunk/agent-notify.ts /home/agent/.config/hunk/extensions/agent-notify.ts
 
 # Ships this repo's agent skills (shell-base/skills/<name>/SKILL.md) in the image. shell-base.yaml
 # declares one com.docker.sandbox/agent-skill@1 entry per skill, and sbx exposes each at

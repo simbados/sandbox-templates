@@ -68,7 +68,7 @@
 
   <div class="card">
     <p style="margin-top:0"><strong>The idea in one paragraph.</strong> The rule "scan every new dependency with the
-    <code>scan-dependencies</code> skill first" lives in <code>config/AGENTS.md</code>, so it is only as strong as the
+    <code>scan-dependencies</code> skill first" lives in <code>shell-base/config/AGENTS.md</code>, so it is only as strong as the
     agent's attention. A Claude Code <code>PreToolUse</code> hook of type <code>agent</code> makes it a hard requirement.
     Cheap local <code>if</code> patterns pick out the few tool calls that could add a dependency. For those, a small
     model (Haiku) decides whether the call really adds one, and checks the session transcript for a deps.dev scan of it.
@@ -170,10 +170,9 @@
 
   <h2>To build it</h2>
   <ol>
-    <li>Add a fragment <code>tools/claude-managed-settings.dockerfile</code> that copies <code>config/claude/managed-settings.json</code> to <code>/etc/claude-code/managed-settings.json</code> (root-owned). Managed settings merge with the <code>~/.claude/settings.json</code> that claude-mixin seeds, and user or project settings can't override them.</li>
-    <li>List it in <code>shell-base/template.yaml</code> after <code>claude-md</code>, then run <code>python3 scripts/generate_dockerfile.py shell-base</code>.</li>
+    <li>Add a layer in <code>shell-base/shell-base.dockerfile</code> (after <code>AGENTS.md</code>) that copies <code>shell-base/config/claude/managed-settings.json</code> to <code>/etc/claude-code/managed-settings.json</code> (root-owned). Managed settings merge with the <code>~/.claude/settings.json</code> that claude-mixin seeds, and user or project settings can't override them.</li>
     <li>Generate the JSON (one entry per pattern) from a small script rather than by hand, so the prompt exists only once.</li>
-    <li>Mention the hook in <code>shell-base/skills/scan-dependencies/SKILL.md</code> and <code>config/AGENTS.md</code>: blocks come from it, and the fix is to scan, report and retry.</li>
+    <li>Mention the hook in <code>shell-base/skills/scan-dependencies/SKILL.md</code> and <code>shell-base/config/AGENTS.md</code>: blocks come from it, and the fix is to scan, report and retry.</li>
     <li>Reach sandboxes with <code>sbx-up -r</code>.</li>
   </ol>
 

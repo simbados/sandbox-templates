@@ -2,13 +2,9 @@ name: Update pinned release hashes
 
 on:
   pull_request:
-    # Renovate bumps MISE_VERSION in tools/mise.dockerfile, tool versions in
-    # */mise.toml (via Renovate's native mise manager), and base_image in
-    # template.yaml - never the generated **/Dockerfile or kit
-    # <template>/<template>.dockerfile itself (build artifacts regenerated below,
-    # and disabled as Renovate targets in renovate.json to avoid them clobbering
-    # these on regen). config/ and keys/ are copied into kit templates' shared/, so
-    # editing them also needs a regenerate. For fuzzy versions such as node = "lts",
+    # Renovate bumps MISE_VERSION in shell-base/shell-base.dockerfile, tool versions in
+    # shell-base/mise.toml (via Renovate's native mise manager), and FROM sbx/shell in
+    # shell-base/shell-base.dockerfile. For fuzzy versions such as node = "lts",
     # Renovate changes only the version line in */mise.lock and leaves the old
     # release's checksums and URLs, which `mise lock` below then refreshes.
     # No paths filter: Renovate automerges only once every check on the PR has passed, so each
@@ -88,24 +84,24 @@ jobs:
           done
 
       - name: Refresh mise binary checksums
-        # Renovate's customManager only bumps MISE_VERSION in tools/mise.dockerfile; the two
-        # MISE_SHA256 pins next to it are not tracked by Renovate, and `mise lock` above only
+        # Renovate's customManager only bumps MISE_VERSION in shell-base/shell-base.dockerfile; the
+        # two MISE_SHA256 pins next to it are not tracked by Renovate, and `mise lock` above only
         # covers the tools mise installs, not mise itself. Re-derive them here from the release's
-        # SHASUMS256.asc, GPG-verified against keys/mise-release.asc exactly as the Dockerfile
-        # does. Only the signed body (gpg --decrypt output) is read, so text outside the
+        # SHASUMS256.asc, GPG-verified against shell-base/keys/mise-release.asc exactly as the
+        # Dockerfile does. Only the signed body (gpg --decrypt output) is read, so text outside the
         # clearsigned block can't inject a hash. A no-op when the pins already match.
         run: |
           set -euo pipefail
-          FRAGMENT=tools/mise.dockerfile
-          MISE_VERSION="$(sed -nE 's/.*MISE_VERSION=([0-9.]+);.*/\1/p' "$FRAGMENT")"
+          DOCKERFILE=shell-base/shell-base.dockerfile
+          MISE_VERSION="$(sed -nE 's/.*MISE_VERSION=([0-9.]+);.*/\1/p' "$DOCKERFILE")"
           if [ -z "$MISE_VERSION" ]; then
-            echo "::error::MISE_VERSION not found in $FRAGMENT"
+            echo "::error::MISE_VERSION not found in $DOCKERFILE"
             exit 1
           fi
           curl -fsSL -o "$RUNNER_TEMP/SHASUMS256.asc" \
             "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/SHASUMS256.asc"
           export GNUPGHOME="$(mktemp -d)"
-          gpg --batch --import keys/mise-release.asc
+          gpg --batch --import shell-base/keys/mise-release.asc
           gpg --batch --yes --output "$RUNNER_TEMP/SHASUMS256.txt" --decrypt "$RUNNER_TEMP/SHASUMS256.asc"
           rm -rf "$GNUPGHOME"
           for MISE_PLATFORM in linux-x64 linux-arm64; do
@@ -115,32 +111,19 @@ jobs:
               echo "::error::No valid checksum for ${MISE_ASSET} in the signed SHASUMS256.asc"
               exit 1
             fi
-            sed -i -E "s/(MISE_PLATFORM=${MISE_PLATFORM}; MISE_SHA256=)[0-9a-f]{64}/\1${SHA256}/" "$FRAGMENT"
-            if ! grep -q "MISE_PLATFORM=${MISE_PLATFORM}; MISE_SHA256=${SHA256} " "$FRAGMENT"; then
-              echo "::error::Failed to update the ${MISE_PLATFORM} MISE_SHA256 pin in $FRAGMENT"
+            sed -i -E "s/(MISE_PLATFORM=${MISE_PLATFORM}; MISE_SHA256=)[0-9a-f]{64}/\1${SHA256}/" "$DOCKERFILE"
+            if ! grep -q "MISE_PLATFORM=${MISE_PLATFORM}; MISE_SHA256=${SHA256} " "$DOCKERFILE"; then
+              echo "::error::Failed to update the ${MISE_PLATFORM} MISE_SHA256 pin in $DOCKERFILE"
               exit 1
             fi
             echo "mise ${MISE_VERSION} ${MISE_PLATFORM}: ${SHA256}"
           done
 
-      - name: Regenerate Dockerfiles from templates
-        # Fragment/template.yaml edits (this PR's own diff, e.g. a MISE_VERSION or base_image
-        # bump) only take effect in the generated **/Dockerfile (or kit
-        # <template>/<template>.dockerfile) once re-assembled - see
-        # scripts/generate_dockerfile.py. mise.lock changes from the previous step don't affect
-        # generated Dockerfile content (they're a separate COPY'd file), but regenerating here is
-        # still required whenever this PR touched a fragment or template.yaml.
-        run: python3 scripts/generate_dockerfile.py
-
       - name: Collect changed files
         id: result
-        # Covers both the mise.lock refresh above and any generated Dockerfile
-        # drift pulled in by the regenerate step; empty means nothing needs
-        # committing.
+        # Covers the mise.lock and MISE_SHA256 refreshes above; empty means nothing needs committing.
         run: |
-          # Untracked files too: a kit template's first regenerate creates new
-          # <template>/shared/ copies.
-          { git diff --name-only; git ls-files --others --exclude-standard -- '*/shared/*'; } > changed_files.txt
+          git diff --name-only > changed_files.txt
           if [ -s changed_files.txt ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else

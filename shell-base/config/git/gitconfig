@@ -1,4 +1,4 @@
-# Default git config for sandboxes, installed as ~/.config/git/config by tools/git-config.dockerfile.
+# Default git config for sandboxes, installed as ~/.config/git/config by shell-base.dockerfile.
 [user]
 	name = simbados
 	email = 22945705+simbados@users.noreply.github.com
