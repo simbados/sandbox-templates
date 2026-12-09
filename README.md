@@ -1,137 +1,104 @@
-# sandbox-templates (`sbx env` draft)
+# sandbox-templates
 
-Reusable Docker Sandboxes (`sbx`) base kit and layered `sbxenv.yaml` overlays for project sandboxes (Claude Code, Google Antigravity, plain shell, or future agents like opencode), plus a trimmed `sbx-up` for anonymous/sealed throwaway sandboxes. Renovate keeps the base image, tool versions, and agent mixin digests up to date.
+Reusable Docker Sandboxes (`sbx`) base kit (`shell-base/`) and layered `sbxenv.yaml` configs (`envs/`) for Claude Code, Google Antigravity, or future agents, plus a trimmed `sbx-up` for throwaway sealed sandboxes.
 
-> **Draft note:** Verify on the host that your `sbx` version supports `sbx env` and accepts a local v3 workload kit in `agent:` with `sbx env plan`.
+## New laptop setup (fish)
 
-## Pieces
-
-- `shell-base/`: v3 workload kit on Docker's hardened Debian 13 sandbox ([`sbx/shell`](https://hub.docker.com/r/sbx/shell)) with Docker, mise (node, hunk, helix, glow), supply-chain presets, shared agent guidance (`config/AGENTS.md`), skills (`shell-base/skills/`), and base network allow list.
-- `envs/`: layered `sbxenv.yaml` files composed with `sbx env` (Compose-style deep merge):
-  - `base.sbxenv.yaml`: `shell-base` workload and default login bash `cmd`.
-  - `claude.sbxenv.yaml`: pinned `sbx/claude-mixin` + `claude --permission-mode auto`.
-  - `antigravity.sbxenv.yaml`: pinned `sbx/antigravity-mixin` + `agy`.
-  - `all.sbxenv.yaml`: every agent mixin + login bash.
-  - Adding a new agent (e.g. `opencode`) is just adding one `envs/<agent>.sbxenv.yaml` file.
-- `project-template/`: starter `sbxenv.yaml` and `.sbx-kits/` for projects.
-- `bin/sbx-up`: kept for **anonymous / sealed** throwaway sandboxes (`sbx run --rm` on an empty cache workspace), reading agent pins from `envs/*.sbxenv.yaml`.
-
-## Setup on a new machine (fish)
-
-1. Clone this repo and put `bin/` on `PATH`:
-
+1. Install `sbx` (verify with `sbx version`) and disable its local model server once:
+   ```fish
+   sbx settings set model.server.enabled false
+   sbx daemon restart
+   ```
+2. Clone this repo and put `bin/` on `PATH`:
    ```fish
    git clone git@github.com:simbados/sandbox-templates.git ~/projects/sandbox-templates
    fish_add_path "$HOME/projects/sandbox-templates/bin"
    ```
-
-2. Create `~/.sbxenv.yaml` pointing to `shell-base` (base layer only, no agents):
-
+3. Create `~/.sbxenv.yaml` pointing to `shell-base` (use an absolute path; a plain copy of `envs/base.sbxenv.yaml` breaks `../shell-base`):
    ```yaml
-   # ~/.sbxenv.yaml
    schemaVersion: "1"
    agent: /Users/me/projects/sandbox-templates/shell-base
    cmd: ["-l"]
    ```
+   *(Or symlink it: `ln -s ~/projects/sandbox-templates/envs/base.sbxenv.yaml ~/.sbxenv.yaml`.)*
+4. *(Optional)* Add `sbx-proj` to `~/.config/fish/functions/sbx-proj.fish` (below) for short multi-layer commands.
 
-   Use an absolute path here (a plain copy of `envs/base.sbxenv.yaml` would break its relative `../shell-base` path). Alternatively, if you prefer a symlink:
-   `ln -s ~/projects/sandbox-templates/envs/base.sbxenv.yaml ~/.sbxenv.yaml`.
+## How to use it
 
-## Project sandboxes (`sbx env`)
-
-Each project keeps only its own `sbxenv.yaml` (`workspace: .`, local `./.sbx-kits/project`, extra kits, ports, env)—no agent hardcoded.
+Copy `project-template/sbxenv.yaml` (and `.sbx-kits/` if needed) into a project, then run from the project directory:
 
 ```fish
-# Plain shell (base + project): auto-merges ~/.sbxenv.yaml + ./sbxenv.yaml
+# Base (shell-base) + project only — opens bash
 sbx env run
 
-# With one or more layers on top (explicit paths skip ~/.sbxenv.yaml, so list it first)
-sbx env run --name (basename $PWD)-claude \
-  ~/.sbxenv.yaml \
-  ./sbxenv.yaml \
-  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml
-
-# Preview changes without applying
-sbx env plan --name (basename $PWD)-claude \
-  ~/.sbxenv.yaml \
-  ./sbxenv.yaml \
-  ~/projects/sandbox-templates/envs/claude.sbxenv.yaml
+# Stack one or more agent/tool layers from envs/ (with sbx-proj)
+sbx-proj claude              # base + project + Claude Code
+sbx-proj antigravity         # base + project + Antigravity (agy)
+sbx-proj claude opencode     # stack multiple layers
+sbx-proj -r claude           # rebuild from updated kits
+sbx-proj plan claude         # preview without running
 ```
 
-### Fish helper function (composable layers)
+Without `sbx-proj`, pass the files directly (explicit paths skip `~/.sbxenv.yaml`, so list it first):
+```fish
+sbx env run --name (basename $PWD)-claude ~/.sbxenv.yaml ./sbxenv.yaml ~/projects/sandbox-templates/envs/claude.sbxenv.yaml
+```
 
-Put this in `~/.config/fish/functions/sbx-proj.fish` to stack any number of layers from `envs/` (`sbx-proj`, `sbx-proj claude`, `sbx-proj claude opencode`, `sbx-proj -r claude`, `sbx-proj plan claude`):
+### Throwaway sealed sandboxes (`sbx-up`)
+Runs on an empty `~/.cache/sbx-up/sealed-<flavor>` directory with `--rm` (no project mounted):
+```fish
+sbx-up claude                # removed on exit
+sbx-up -c test claude        # named sealed-claude-test
+sbx-up -k claude             # keep after exit; -r -k to rebuild
+```
+
+## Layout
+
+- `shell-base/` — Debian 13 sandbox (`sbx/shell`) + Docker, `mise` (node, hunk, helix, glow), supply-chain presets, `config/AGENTS.md`, skills, and base network allow list.
+- `envs/` — composable `sbxenv.yaml` layers (`base`, `claude`, `antigravity`, `all`). Add a new agent by adding `envs/<name>.sbxenv.yaml` (Renovate keeps digests pinned).
+- `project-template/` — starter `sbxenv.yaml` and `.sbx-kits/`.
+- `bin/sbx-up` — launcher for sealed throwaway sandboxes.
+
+After editing `shell-base/template.yaml`, `tools/*.dockerfile`, or `config/`, regenerate with:
+```bash
+python3 scripts/generate_dockerfile.py shell-base
+```
+
+## Optional: `sbx-proj` fish function
+
+Save as `~/.config/fish/functions/sbx-proj.fish`:
 
 ```fish
 function sbx-proj
   set -l repo "$SBX_TEMPLATES_DIR"
   test -n "$repo"; or set repo "$HOME/projects/sandbox-templates"
 
-  set -l rebuild 0
-  set -l subcmd run
+  set -l rebuild 0; set -l subcmd run
   while test (count $argv) -gt 0
     switch $argv[1]
-      case -r
-        set rebuild 1
-        set argv $argv[2..]
-      case plan rm
-        set subcmd $argv[1]
-        set argv $argv[2..]
-      case '*'
-        break
+      case -r; set rebuild 1; set argv $argv[2..]
+      case plan rm; set subcmd $argv[1]; set argv $argv[2..]
+      case '*'; break
     end
   end
 
-  set -l layers
-  set -l passthrough
-  set -l after_dash 0
+  set -l layers; set -l passthrough; set -l after_dash 0
   for arg in $argv
-    if test $after_dash -eq 1
-      set -a passthrough $arg
-    else if test "$arg" = "--"
-      set after_dash 1
-      set -a passthrough $arg
-    else
-      set -a layers $arg
-    end
+    if test $after_dash -eq 1; set -a passthrough $arg
+    else if test "$arg" = "--"; set after_dash 1; set -a passthrough $arg
+    else; set -a layers $arg; end
   end
 
-  set -l suffix (string join '-' -- $layers)
-  test -n "$suffix"; or set suffix shell
+  set -l suffix (string join '-' -- $layers); test -n "$suffix"; or set suffix shell
   set -l name (string lower -- (basename $PWD))-$suffix
-
   set -l files "$repo/envs/base.sbxenv.yaml"
-  if test -f ./sbxenv.yaml
-    set -a files ./sbxenv.yaml
-  end
+  test -f ./sbxenv.yaml; and set -a files ./sbxenv.yaml
   for layer in $layers
     test "$layer" = shell; and continue
     set -a files "$repo/envs/$layer.sbxenv.yaml"
   end
 
-  if test $rebuild -eq 1
-    sbx env rm -f --name $name $files
-  end
+  test $rebuild -eq 1; and sbx env rm -f --name $name $files
   sbx env $subcmd --name $name $files $passthrough
 end
-```
-
-## Anonymous / sealed sandboxes (`sbx-up`)
-
-`bin/sbx-up` is kept specifically for throwaway sandboxes on an empty `~/.cache/sbx-up/sealed-<flavor>` directory with `--rm`:
-
-```fish
-sbx-up claude                 # sealed-claude, removed on exit (--rm)
-sbx-up -c test claude         # sealed-claude-test alongside it
-sbx-up -k claude              # kept after exit; re-run with -k to reattach
-sbx-up -r -k claude           # rebuild kept sealed sandbox (keeps workspace)
-sbx-up -n claude              # dry run
-```
-
-## Changing the bases
-
-`shell-base/shell-base.dockerfile` and `shell-base/shared/` are generated from `shell-base/template.yaml`, `tools/*.dockerfile`, and `config/`. After editing any of those, run:
-
-```bash
-python3 scripts/generate_dockerfile.py shell-base
 ```
