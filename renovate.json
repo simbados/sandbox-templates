@@ -78,12 +78,12 @@
   "customManagers": [
     {
       // Docker's agent mixins (sbx/claude-mixin, sbx/antigravity-mixin, ...: Docker Hardened
-      // Images), composed onto shell-base by `bin/sbx-up <agent>` and `sbx-up all`. Each
-      // agents/<agent>.ref holds one `repo:tag@digest` line. Their tags are the agents' versions
-      // (2.1.285), so the docker versioning picks the newest release and keeps the digest pinned to it.
+      // Images), declared in envs/<agent>.sbxenv.yaml for `sbx env` and read by `bin/sbx-up`
+      // for anonymous/sealed sandboxes. Their tags are the agents' versions (2.1.285), so the
+      // docker versioning picks the newest release and keeps the digest pinned to it.
       "customType": "regex",
       "managerFilePatterns": [
-        "/(^|/)agents/[^/]+\\.ref$/"
+        "/(^|/)envs/[^/]+\\.sbxenv\\.yaml$/"
       ],
       "matchStrings": [
         "(?<depName>[a-z0-9./_-]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"

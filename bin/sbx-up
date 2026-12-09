@@ -1,104 +1,19 @@
 #!/usr/bin/env bash
-# sbx-up - start a project's sandbox, built from this repo's base kits plus the project's own mixins.
+# sbx-up - start an anonymous (sealed) throwaway sandbox from shell-base and envs/*.sbxenv.yaml.
 #
-# Run on the host (where sbx is), from a project directory. Put this repo's bin/ on PATH, or
-# symlink this file into a directory on PATH; it finds the repo through its own location.
+# Project sandboxes use `sbx env` directly (see README.md). This script is kept for anonymous /
+# sealed sandboxes on an empty workspace with `--rm`, which `sbx env` does not cover natively.
 #
-#   sbx-up [-n] [-r] [-y] shell   [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/ mixins, opens bash
-#   sbx-up [-n] [-r] [-y] AGENT   [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
-#                                            the agent: claude (Claude Code), antigravity (agy)
-#   sbx-up [-n] [-r] [-y] all     [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash with
-#                                            all of them installed (sandbox <project>-all)
 #   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT [-- ARGS...]
-#                                            throwaway sandbox sealed-<flavor>, or
-#                                            sealed-<flavor>-NAME with -c: an empty workspace, no
-#                                            project mixins; sbx removes the sandbox when the
-#                                            session ends (sbx run --rm), unless -k keeps it
-#   sbx-up [-n] kit [PATH]                   copy project-template/.sbx-kits/ into a project
-#   sbx-up [-n] unlock [PATH]                make the locked project files writable again (see below)
-#   sbx-up [-n] [-y] rebuild-open            rebuild every sandbox open in a Rex terminal (or,
-#                                            without rex, a tmux pane) and reattach each
-#                                            terminal to it (see below)
 #
-#   PATH   project directory, mounted as the workspace (default: current directory); for kit and
-#          unlock, the project to act on. For kit, the
-#          project to copy the template into
-#   ARGS   appended to the workload's launch command (`bash -l`); they replace the defaults
-#          `-l` (a login bash) for shell and all, `-lc '<launch>'` for an agent, from the `launch:`
-#          line of agents/AGENT.ref (`claude --permission-mode auto`: claude-mixin seeds
-#          settings.json with defaultMode bypassPermissions; the flag starts the session in auto
-#          mode instead).
+#   AGENT  any agent overlay in envs/ (e.g. claude, antigravity)
+#   ARGS   appended to the workload's launch command (`bash -l`); replaces the default from envs/
 #   -n     print the commands instead of running them (no prompt)
-#   -y     start without asking: by default sbx-up shows the sandbox, the directory it mounts and
-#          the kits it applies, and waits for a y on the terminal. Required when there is no
-#          terminal to ask on.
-#   -r     rebuild: remove an existing sandbox of the same name and create it from the current kits
-#          (for sealed only matters with -k, and keeps the workspace; without -k sealed always
-#          starts fresh)
-#   -c     sealed only: name the sandbox, so several sealed sandboxes of one flavor can run at once
+#   -y     start without confirmation (required when there is no terminal to ask on)
+#   -r     rebuild: remove a kept (-k) sandbox and create it again (keeps its workspace)
+#   -c     name suffix so multiple sealed sandboxes of one flavor can run side by side
 #          (`sbx-up sealed -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
-#   -k     sealed only: keep the sandbox and its workspace when the session ends; the next
-#          `sbx-up sealed -k` with the same flavor and name reattaches to it like the other
-#          flavors do. A later sealed start without -k still removes it and empties the workspace.
-#
-# Before anything changes (sandbox removal, emptying a sealed workspace, locking, sbx), sbx-up
-# asks for confirmation, e.g.:
-#   sandbox  shop-claude (create)
-#   mounts   ~/projects/shop
-#   kits     ~/projects/sandbox-templates/shell-base
-#            sbx/claude-mixin:2.1.330@sha256:ae80...
-#            ~/projects/shop/.sbx-kits/project
-#   locks    .git/hooks .git/config .sbx-kits
-#   Start? [y/N]
-# A reused sandbox keeps the kits it was created with, so the prompt says so instead of listing them.
-#
-# Before starting shell or claude, sbx-up makes the project files that the host trusts read-only
-# with macOS's user immutable flag (chflags -R uchg): .git/hooks and .git/config, which git on the
-# host would run or obey, and .sbx-kits/, which the next sandbox is built from. The flag holds
-# through the sandbox's mount, so nothing inside the sandbox can change them. git on the host can't
-# write them either (e.g. `git config`, `git push -u`); `sbx-up unlock` clears the flag for that,
-# and the next sbx-up start sets it again. If chflags fails, sbx-up doesn't start the sandbox.
-# A project without .sbx-kits/ gets an empty one, locked like the rest: otherwise the sandbox could
-# create .sbx-kits/<name>/<name>.yaml and the next start would build the sandbox from it.
-# The agent skills in shell-base/skills/ ship inside shell-base (agent-skill@1), so they change
-# with a rebuild (-r), like the rest of the kit.
-#
-# shell, all and the agents reuse an existing sandbox of the same name (`sbx run --name`, which restarts it
-# if stopped) and only create one when none exists. sbx keeps the kits a sandbox was created
-# with, so after changes to shell-base, agents/*.ref or .sbx-kits/ run with -r: that removes
-# the sandbox first, and anything installed by hand inside it is gone (put it in .sbx-kits/).
-# sealed always creates a fresh sandbox, except with -k, which reuses a kept one (-r -k rebuilds it
-# from the current kits and keeps its workspace).
-#
-# rebuild-open runs on the host, in Rex (https://www.superlogical.com/rex/docs) or, when rex isn't
-# installed, tmux (all sessions of the default server). It finds every Rex terminal or tmux pane
-# whose foreground process is a `sbx run --name <project>-<flavor>` or a kept
-# `sealed-<flavor>[-NAME]` started by sbx-up, lists them and asks once, then in each one stops sbx
-# and types `sbx-up -r -y <flavor> <project>` (or `sbx-up -r -y sealed -k [-c NAME] <flavor>`) into
-# the shell that is left, so the tab or pane keeps its place and attaches to the rebuilt sandbox.
-# The rebuilds run side by side and share the build cache. Running sessions end (Claude Code's
-# history lives in the removed sandbox), and own launch ARGS fall back to the defaults. Sealed
-# sandboxes without -k (sbx run --rm) are skipped, they start fresh anyway, and so are tmux panes
-# whose own process is sbx (no shell would be left).
-# Rex needs rex and jq (part of macOS 15+); tmux needs only tmux.
-#
-# Project mixins: every .sbx-kits/<name>/ directory that holds <name>.yaml is added with --kit, in
-# alphabetical order. See project-template/ for a starting point; `sbx-up kit` copies it and
-# leaves mixins the project already has alone.
-#
-# Example: in ~/projects/shop with .sbx-kits/project/project.yaml, `sbx-up claude` runs
-#   sbx run --name shop-claude -- -lc 'claude --permission-mode auto'      (if shop-claude exists)
-# and otherwise, or always with -r,
-#   sbx rm -f shop-claude                                  (only if it exists)
-#   sbx run --name shop-claude \
-#     --kit sbx/claude-mixin:2.1.330@sha256:ae80... \
-#     --kit /Users/me/projects/shop/.sbx-kits/project \
-#     /path/to/sandbox-templates/shell-base /Users/me/projects/shop \
-#     -- -lc 'claude --permission-mode auto'
-# and `sbx-up sealed claude` runs the same without the project kit, named sealed-claude, on an
-# empty ~/.cache/sbx-up/sealed-claude, with --rm so sbx removes it once Claude Code exits.
-# `sbx-up all` runs shop-all with one --kit per agent (agents/antigravity.ref, agents/claude.ref)
-# and `-- -l`: a bash in which `claude` and `agy` are both installed.
+#   -k     keep the sandbox and workspace on exit (no --rm); re-running with -k reattaches
 set -eo pipefail
 
 usage() {
@@ -126,96 +41,25 @@ slug() {
   printf '%s\n' "$1" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9.\n-' '-' | sed 's/^[^a-z0-9]*//; s/-\{2,\}/-/g; s/-$//'
 }
 
-# Turns a project directory and flavor into a valid sbx sandbox name.
-#   /Users/me/projects/My Shop_2, claude  =>  my-shop-2-claude
-sandbox_name() {
-  local base
-  base="$(slug "$(basename "$1")")"
-  [ -n "$base" ] || base="project"
-  printf '%s-%s\n' "$base" "$2"
-}
-
-# Project files the host trusts, relative to the project: git runs the hooks and obeys the config,
-# and sbx-up builds the next sandbox from .sbx-kits/. Locked before every start (set_lock).
-LOCK_PATHS=(.git/hooks .git/config .sbx-kits)
-
-# Prints the LOCK_PATHS that exist in a project, one per line.
-#   ~/projects/shop (a git repo without .sbx-kits/)  =>  .git/hooks
-#                                                         .git/config
-existing_lock_paths() {
-  local path
-  for path in "${LOCK_PATHS[@]}"; do
-    [ ! -e "$1/$path" ] || printf '%s\n' "$path"
-  done
-}
-
-# Sets (uchg) or clears (nouchg) macOS's user immutable flag on a project's LOCK_PATHS; exits when
-# chflags is missing or fails, so a sandbox never starts on writable files. Locking creates a
-# missing .sbx-kits/ first, empty, so the sandbox can't create one with its own mixins.
-#   set_lock uchg ~/projects/shop   =>  chflags -R uchg .git/hooks .git/config .sbx-kits
-#   set_lock uchg ~/projects/notes (no .sbx-kits/)  =>  mkdir .sbx-kits; chflags -R uchg ... .sbx-kits
-set_lock() {
-  local flag="$1" project="$2" paths=() path
-  [ -d "$project" ] || { echo "sbx-up: not a directory: $project" >&2; exit 1; }
-  project="$(cd -P "$project" && pwd)"
-  while IFS= read -r path; do paths+=("$path"); done < <(existing_lock_paths "$project")
-  if [ "$flag" = uchg ] && [ ! -e "$project/.sbx-kits" ] && [ ! -L "$project/.sbx-kits" ]; then
-    paths+=(.sbx-kits)
-  fi
-  [ ${#paths[@]} -gt 0 ] || return 0
-  if ! command -v chflags >/dev/null 2>&1; then
-    echo "sbx-up: chflags not found (macOS only), cannot lock ${paths[*]} in $project" >&2
-    exit 1
-  fi
-  if [ "$flag" = uchg ] && [ ! -e "$project/.sbx-kits" ] && [ ! -L "$project/.sbx-kits" ]; then
-    run mkdir "$project/.sbx-kits" ||
-      { echo "sbx-up: cannot create $project/.sbx-kits, not continuing" >&2; exit 1; }
-  fi
-  ( cd "$project" && run chflags -R "$flag" "${paths[@]}" ) ||
-    { echo "sbx-up: chflags $flag failed in $project, not continuing" >&2; exit 1; }
-}
-
 # Shortens a path under $HOME for display.
 #   /Users/me/projects/shop  =>  ~/projects/shop
 tilde() {
   case "$1" in
+    "$HOME") printf '~\n' ;;
     "$HOME"/*) printf '~%s\n' "${1#"$HOME"}" ;;
     *) printf '%s\n' "$1" ;;
   esac
 }
 
-# Shows what is about to start and asks on the terminal; exits unless the answer is y or yes.
-# Skipped with -y and for -n. Reads globals NAME, PROJECT, REPO, KITS, REUSE, EXISTS, SEALED.
-confirm() {
-  local action="create" first=1 item answer locks
-  if [ -n "$REUSE" ]; then
-    action="reuse"
-  elif [ -n "$EXISTS" ]; then
-    action="remove and create again"
+run() {
+  if [ -n "$DRY_RUN" ]; then
+    printf '%q ' "$@"
+    printf '\n'
+  else
+    "$@"
   fi
-  {
-    printf 'sandbox  %s (%s)\n' "$NAME" "$action"
-    printf 'mounts   %s\n' "$(tilde "$PROJECT")"
-    if [ -n "$REUSE" ]; then
-      printf 'kits     as created (sbx-up -r to apply the current ones)\n'
-    else
-      for item in "$REPO/shell-base" "${KITS[@]}"; do
-        [ "$item" != "--kit" ] || continue
-        if [ -n "$first" ]; then printf 'kits     %s\n' "$(tilde "$item")"; first=""
-        else printf '         %s\n' "$(tilde "$item")"; fi
-      done
-    fi
-    if [ -z "$SEALED" ]; then
-      locks="$(existing_lock_paths "$PROJECT" | tr '\n' ' ')"
-      [ -e "$PROJECT/.sbx-kits" ] || [ -L "$PROJECT/.sbx-kits" ] || locks+=".sbx-kits (new, empty) "
-      [ -z "$locks" ] || printf 'locks    %s\n' "${locks% }"
-    fi
-  } >&2
-  ask_tty "Start? [y/N] "
 }
 
-# Asks on the terminal and exits unless the answer is y or yes.
-#   ask_tty "Start? [y/N] "   (answer n)  =>  "sbx-up: not started", exit 1
 ask_tty() {
   local answer
   printf '%s' "$1" >&2
@@ -232,249 +76,59 @@ ask_tty() {
   esac
 }
 
-# Terminals found by rebuild_open, one entry per index: where to type (TERM_SESSIONS is the Rex
-# session, empty for tmux; TERM_TARGETS the Rex block or tmux pane), the sbx process, the project
-# or sealed workspace, the sandbox and the sbx-up command that rebuilds and reattaches it.
-TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_NAMES=(); TERM_CMDS=()
-
-# Adds a terminal whose foreground process is sbx to the TERM_* arrays, if that sbx is a
-# `sbx run --name <project>-<flavor>` started by sbx-up in <project>, or a kept sealed sandbox
-# (no --rm) in its workspace; otherwise says why not.
-# <flavor> is shell, all or an agent in agents/.
-#   add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
-#     (ps: sbx run --name shop-claude ...)
-#     =>  TERM_NAMES+=(shop-claude), TERM_CMDS+=('sbx-up -r -y claude /Users/me/projects/shop')
-#   add_terminal "" %3 20112 /Users/me/.cache/sbx-up/sealed-claude-test
-#     (ps: sbx run --name sealed-claude-test /Users/me/projects/sandbox-templates/shell-base ...)
-#     =>  TERM_NAMES+=(sealed-claude-test), TERM_CMDS+=('sbx-up -r -y sealed -k -c test claude')
-add_terminal() {
-  local session="$1" target="$2" pid="$3" cwd="$4" label="${2:-}" args name flavor rest cmd
-  args="$(ps -o args= -p "$pid" 2>/dev/null)" || return 0
-  name="$(sed -n 's/^.* --name \([^ ]*\).*$/\1/p' <<<"$args")"
-  case "$name" in
-    "") echo "sbx-up: skipping $label: sbx without --name ($args)" >&2; return 0 ;;
-    sealed-*)
-      case " $args " in *" --rm "*)
-        echo "sbx-up: skipping $name: sealed without -k, it starts fresh anyway" >&2; return 0 ;;
-      esac
-      rest="${name#sealed-}"
-      flavor="${rest%%-*}"
-      [ "$rest" = "$flavor" ] && rest="" || rest="${rest#*-}"
-      cmd="sbx-up -r -y sealed -k${rest:+ -c $(printf '%q' "$rest")} $flavor"
-      if [ "$cwd" != "${XDG_CACHE_HOME:-$HOME/.cache}/sbx-up/$name" ]; then
-        echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not its sealed workspace" >&2
-        return 0
-      fi
-      ;;
-    *)
-      flavor="${name##*-}"
-      cmd="sbx-up -r -y $flavor $(printf '%q' "$cwd")"
-      if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
-        echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
-        return 0
-      fi
-      ;;
-  esac
-  if ! is_flavor "$flavor"; then
-    echo "sbx-up: skipping $name: $flavor is not an sbx-up flavor (shell, all, $(agent_names | tr '\n' ' ' | sed 's/ $//; s/ /, /g'))" >&2
-    return 0
-  fi
-  TERM_SESSIONS+=("$session"); TERM_TARGETS+=("$target"); TERM_PIDS+=("$pid")
-  TERM_CWDS+=("$cwd"); TERM_NAMES+=("$name"); TERM_CMDS+=("$cmd")
+# Reads pinned mixin refs (`- repo:tag@sha256:...`) from envs/<flavor>.sbxenv.yaml.
+#   env_kit_refs claude  =>  sbx/claude-mixin:2.1.333@sha256:13d4...
+#   env_kit_refs all     =>  sbx/antigravity-mixin:... (one per line)
+env_kit_refs() {
+  sed -n 's/^[[:space:]]*-[[:space:]]*\([^#[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)[[:space:]]*$/\1/p' \
+    "$REPO/envs/$1.sbxenv.yaml"
 }
 
-# Finds the Rex terminals running sbx: `rex block call process` reports the foreground process.
-# Every rex call names the block's session with -s: rex looks a -b target up only in the session
-# the command runs in, and (unlike its docs say) doesn't accept a block ID as -s. The rex calls
-# inside the loops read from /dev/null: rex reads a piped stdin, which would swallow the rest of
-# the session or block list the loop is reading, so only the first session (or block) was checked.
-#   Rex tab: foreground sbx (pid 19968, cwd ~/projects/shop)
-#     =>  add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
-find_rex_terminals() {
-  local session block info
-  command -v jq >/dev/null 2>&1 || { echo "sbx-up: jq not found (needed to read rex output)" >&2; exit 1; }
-  while IFS= read -r session; do
-    [ -n "$session" ] || continue
-    while IFS= read -r block; do
-      [ -n "$block" ] || continue
-      if ! info="$(rex block call -s "$session" -b "$block" process 2>&1 </dev/null)"; then
-        echo "sbx-up: skipping block $block, rex can't inspect it: $info" >&2
-        continue
-      fi
-      [ "$(jq -r '.foreground.name // ""' <<<"$info")" = sbx ] || continue
-      add_terminal "$session" "$block" \
-        "$(jq -r '.foreground.pid // ""' <<<"$info")" "$(jq -r '.foreground.cwd // ""' <<<"$info")"
-    done < <(rex block ls -s "$session" -q --short=false </dev/null)
-  done < <(rex ls --json </dev/null | jq -r '.sessions[].session_id')
+# Reads the launch command from `cmd: ["-lc", "..."]` in envs/<flavor>.sbxenv.yaml.
+#   env_launch_cmd claude       =>  claude --permission-mode auto
+#   env_launch_cmd antigravity  =>  agy
+env_launch_cmd() {
+  sed -n 's/^[[:space:]]*cmd:[[:space:]]*\["-lc",[[:space:]]*"\([^"]*\)"\][[:space:]]*$/\1/p' \
+    "$REPO/envs/$1.sbxenv.yaml" | head -n 1
 }
 
-# Finds the tmux panes running sbx, across all sessions of the default tmux server. The foreground
-# process is the leader of the tty's foreground process group (tpgid of the pane's shell), and
-# #{pane_current_path} is that process's directory. A pane whose own process is sbx (started as
-# `tmux new-window 'sbx-up claude'`) is skipped: it closes when sbx exits, with no shell to type into.
-#   pane %3, shell pid 812, foreground sbx pid 19968, path ~/projects/shop
-#     =>  add_terminal "" %3 19968 /Users/me/projects/shop
-find_tmux_terminals() {
-  local pane shell_pid cmd cwd fg
-  while IFS=$'\t' read -r pane shell_pid cmd cwd; do
-    [ "$cmd" = sbx ] || continue
-    fg="$(ps -o tpgid= -p "$shell_pid" 2>/dev/null | tr -d ' ')"
-    if [ -z "$fg" ] || [ "$fg" -le 0 ] 2>/dev/null; then
-      echo "sbx-up: skipping tmux pane $pane: can't find its foreground process" >&2
-      continue
-    fi
-    if [ "$fg" = "$shell_pid" ]; then
-      echo "sbx-up: skipping tmux pane $pane: sbx is the pane's own process, no shell to return to" >&2
-      continue
-    fi
-    add_terminal "" "$pane" "$fg" "$cwd"
-  done < <(tmux list-panes -a -F $'#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}')
-}
-
-# Types a command into terminal i (Rex block or tmux pane) and presses enter.
-#   type_into 0 'sbx-up -r -y claude /Users/me/projects/shop'
-#     Rex   =>  rex send -s session:01a0... -b block:01a1... '...'; rex send-key ... enter
-#     tmux  =>  tmux send-keys -t %3 -l '...'; tmux send-keys -t %3 Enter
-type_into() {
-  local i="$1" text="$2"
-  if [ -n "${TERM_SESSIONS[$i]}" ]; then
-    run rex send -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" "$text"
-    run rex send-key -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" enter
-  else
-    run tmux send-keys -t "${TERM_TARGETS[$i]}" -l "$text"
-    run tmux send-keys -t "${TERM_TARGETS[$i]}" Enter
-  fi
-}
-
-# Rebuilds every sandbox open in a Rex terminal, or, without rex, in a tmux pane, and reattaches
-# the terminal to it (see the header). The project is the sbx process's working directory
-# (sbx-up cds there).
-#   Rex tab or tmux pane: foreground sbx (pid 19968, cwd ~/projects/shop), `sbx run --name shop-claude ...`
-#     =>  kill 19968
-#         type_into ... 'sbx-up -r -y claude /Users/me/projects/shop'
-#   kept sealed: `sbx run --name sealed-claude-test ...` (no --rm)
-#     =>  type_into ... 'sbx-up -r -y sealed -k -c test claude'
-rebuild_open() {
-  local where i tries
-  if command -v rex >/dev/null 2>&1; then
-    where="Rex terminal"
-    find_rex_terminals
-  elif command -v tmux >/dev/null 2>&1; then
-    where="tmux pane"
-    if ! tmux list-sessions >/dev/null 2>&1; then
-      echo "sbx-up: rex not found and no tmux server running, nothing to rebuild" >&2
-      return 0
-    fi
-    find_tmux_terminals
-  else
-    echo "sbx-up: neither rex nor tmux found (run rebuild-open on the host)" >&2
-    exit 1
-  fi
-
-  if [ ${#TERM_TARGETS[@]} -eq 0 ]; then
-    echo "sbx-up: no sandbox open in a $where" >&2
-    return 0
-  fi
-
-  {
-    echo "rebuild and reattach in each ${where} (running sessions end):"
-    for i in "${!TERM_TARGETS[@]}"; do
-      printf '  %-28s %s\n' "${TERM_NAMES[$i]}" "$(tilde "${TERM_CWDS[$i]}")"
-    done
-  } >&2
-  [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Rebuild? [y/N] "
-
-  for i in "${!TERM_TARGETS[@]}"; do
-    run kill "${TERM_PIDS[$i]}"
-    if [ -z "$DRY_RUN" ]; then
-      # Wait up to 10 seconds for sbx to exit, so the command lands at the shell prompt.
-      tries=0
-      while kill -0 "${TERM_PIDS[$i]}" 2>/dev/null && [ $tries -lt 20 ]; do
-        sleep 0.5; tries=$((tries + 1))
-      done
-      if kill -0 "${TERM_PIDS[$i]}" 2>/dev/null; then
-        echo "sbx-up: ${TERM_NAMES[$i]}: sbx (pid ${TERM_PIDS[$i]}) did not exit, left alone" >&2
-        continue
-      fi
-    fi
-    type_into "$i" "${TERM_CMDS[$i]}"
-  done
-}
-
-run() {
-  if [ -n "$DRY_RUN" ]; then
-    printf '%q ' "$@"
-    printf '\n'
-  else
-    "$@"
-  fi
-}
-
-# Copies every mixin of project-template/.sbx-kits/ into a project's .sbx-kits/, skipping the ones
-# the project already has. A locked .sbx-kits/ (every start locks it, even an empty one) is
-# unlocked first; the next start locks it again.
-#   copy_template ~/projects/shop   => ~/projects/shop/.sbx-kits/project/project.yaml
-copy_template() {
-  local project="$1" src="$REPO/project-template/.sbx-kits" dir name copied=""
-  [ -d "$project" ] || { echo "sbx-up: not a directory: $project" >&2; exit 1; }
-  project="$(cd -P "$project" && pwd)"
-  if [ -d "$project/.sbx-kits" ] && command -v chflags >/dev/null 2>&1; then
-    run chflags -R nouchg "$project/.sbx-kits" ||
-      { echo "sbx-up: cannot unlock $project/.sbx-kits" >&2; exit 1; }
-  fi
-  for dir in "$src"/*/; do
-    [ -d "$dir" ] || continue
-    dir="${dir%/}"
-    name="$(basename "$dir")"
-    if [ -e "$project/.sbx-kits/$name" ]; then
-      echo "sbx-up: $project/.sbx-kits/$name exists, left alone" >&2
-      continue
-    fi
-    run mkdir -p "$project/.sbx-kits"
-    run cp -R "$dir" "$project/.sbx-kits/$name"
-    copied=1
-  done
-  if [ -n "$copied" ] && [ -z "$DRY_RUN" ]; then
-    echo "sbx-up: copied the template to $project/.sbx-kits/" >&2
-    echo "sbx-up: edit .sbx-kits/*/*.yaml, commit it with the project, then run sbx-up shell or an agent" >&2
-  fi
-}
-
-# Agents are the agents/<name>.ref files: a pinned mixin (`repo:tag@sha256:...`, the line
-# Renovate updates) and a `launch:` line with the command the sandbox starts.
-#   agents/antigravity.ref:  sbx/antigravity-mixin:1.5.25@sha256:2f09...  /  launch: agy
-#     agent_names              =>  antigravity
-#                                  claude
-#     agent_ref antigravity    =>  sbx/antigravity-mixin:1.5.25@sha256:2f09...
-#     agent_launch antigravity =>  agy
-agent_names() {
-  local f
-  for f in "$REPO"/agents/*.ref; do
-    [ -f "$f" ] || continue
-    f="${f##*/}"
-    printf '%s\n' "${f%.ref}"
-  done
-}
-agent_ref() {
-  sed -n 's/^[[:space:]]*\([^#[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)[[:space:]]*$/\1/p' \
-    "$REPO/agents/$1.ref" | head -n 1
-}
-agent_launch() {
-  sed -n 's/^launch:[[:space:]]*//p' "$REPO/agents/$1.ref" | head -n 1
-}
-
-# True for the flavors sbx-up starts: shell, all and every agent.
 is_flavor() {
   case "$1" in
     shell|all) return 0 ;;
-    ""|*/*|.*) return 1 ;;
+    base|""|*/*|.*) return 1 ;;
   esac
-  [ -f "$REPO/agents/$1.ref" ]
+  [ -f "$REPO/envs/$1.sbxenv.yaml" ]
+}
+
+confirm() {
+  local action="create" first=1 item
+  if [ -n "$REUSE" ]; then
+    action="reuse"
+  elif [ -n "$EXISTS" ]; then
+    action="remove and create again"
+  fi
+  {
+    printf 'sandbox  %s (%s)\n' "$NAME" "$action"
+    printf 'mounts   %s\n' "$(tilde "$PROJECT")"
+    if [ -n "$REUSE" ]; then
+      printf 'kits     as created (sbx-up -r sealed -k to apply the current ones)\n'
+    else
+      for item in "$REPO/shell-base" "${KITS[@]}"; do
+        [ "$item" != "--kit" ] || continue
+        if [ -n "$first" ]; then printf 'kits     %s\n' "$(tilde "$item")"; first=""
+        else printf '         %s\n' "$(tilde "$item")"; fi
+      done
+    fi
+  } >&2
+  ask_tty "Start? [y/N] "
 }
 
 DRY_RUN=""
 REBUILD=""
 YES=""
+SEALED_NAME=""
+SEALED_KEEP=""
+
 while [ $# -gt 0 ]; do
   case "$1" in
     -n) DRY_RUN=1; shift ;;
@@ -486,76 +140,37 @@ while [ $# -gt 0 ]; do
 done
 
 REPO="${SBX_TEMPLATES_DIR:-$(repo_root)}"
-if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/agents" ]; then
-  echo "sbx-up: no shell-base/ and agents/ in $REPO." >&2
-  echo "  sbx-up finds them through its own location, so run it from the repo's bin/ (on PATH or" >&2
-  echo "  through a symlink), not from a copy, or set SBX_TEMPLATES_DIR to the repo." >&2
+REPO="$(cd -P "$REPO" && pwd)"
+if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/envs" ]; then
+  echo "sbx-up: no shell-base/ and envs/ in $REPO." >&2
+  echo "  Set SBX_TEMPLATES_DIR to the sandbox-templates repo." >&2
   exit 1
 fi
 
-SEALED=""
-SEALED_NAME=""
-SEALED_KEEP=""
-case "${1:-}" in
-  sealed)
-    SEALED=1
-    shift
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        -c)
-          [ $# -ge 2 ] || usage
-          SEALED_NAME="$(slug "$2")"
-          [ -n "$SEALED_NAME" ] || { echo "sbx-up: not a usable sandbox name: $2" >&2; exit 1; }
-          shift 2
-          ;;
-        -k) SEALED_KEEP=1; shift ;;
-        *) break ;;
-      esac
-    done
-    FLAVOR="${1:-}"
-    is_flavor "$FLAVOR" || usage
-    shift
-    ;;
-  kit)
-    shift
-    [ $# -le 1 ] || usage
-    copy_template "${1:-$PWD}"
-    exit 0
-    ;;
-  unlock)
-    shift
-    [ $# -le 1 ] || usage
-    set_lock nouchg "${1:-$PWD}"
-    [ -n "$DRY_RUN" ] || echo "sbx-up: unlocked; the next sbx-up start locks them again" >&2
-    exit 0
-    ;;
-  rebuild-open)
-    shift
-    [ $# -eq 0 ] || usage
-    rebuild_open
-    exit 0
-    ;;
-  *)
-    is_flavor "${1:-}" || usage
-    FLAVOR="$1"
-    shift
-    ;;
-esac
-
-if [ -n "$SEALED" ]; then
-  # A fixed, emptied directory instead of the project: nothing from the host is mounted.
-  NAME="sealed-$FLAVOR${SEALED_NAME:+-$SEALED_NAME}"
-  PROJECT="${XDG_CACHE_HOME:-$HOME/.cache}/sbx-up/$NAME"
-else
-  PROJECT="$PWD"
-  if [ $# -gt 0 ] && [ "$1" != "--" ]; then
-    PROJECT="$1"
-    shift
-  fi
-  [ -d "$PROJECT" ] || { echo "sbx-up: not a directory: $PROJECT" >&2; exit 1; }
-  PROJECT="$(cd -P "$PROJECT" && pwd)"
-  NAME="$(sandbox_name "$PROJECT" "$FLAVOR")"
+# Require the explicit `sealed` keyword so `sbx-up claude` in a project directory never silently
+# launches a throwaway --rm sandbox on an empty cache directory.
+if [ "${1:-}" != sealed ]; then
+  echo "sbx-up: project sandboxes now use \`sbx env run\` (or \`sbx-proj\`); pass \`sealed\` for anonymous sandboxes" >&2
+  usage
 fi
+shift
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -k) SEALED_KEEP=1; shift ;;
+    -c)
+      [ $# -ge 2 ] || usage
+      SEALED_NAME="$(slug "$2")"
+      [ -n "$SEALED_NAME" ] || { echo "sbx-up: not a usable sandbox name: $2" >&2; exit 1; }
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
+
+FLAVOR="${1:-}"
+is_flavor "$FLAVOR" || usage
+shift
 
 ARGS=()
 if [ $# -gt 0 ]; then
@@ -564,92 +179,60 @@ if [ $# -gt 0 ]; then
   ARGS=("$@")
 fi
 
-# Adds an agent's pinned mixin to KITS.
-#   add_agent_kit claude  =>  KITS+=(--kit sbx/claude-mixin:2.1.333@sha256:13d4...)
-add_agent_kit() {
-  local ref
-  ref="$(agent_ref "$1")"
-  [ -n "$ref" ] || { echo "sbx-up: no repo:tag@sha256:... reference in $REPO/agents/$1.ref" >&2; exit 1; }
-  KITS+=(--kit "$ref")
-}
+NAME="sealed-$FLAVOR${SEALED_NAME:+-$SEALED_NAME}"
+PROJECT="${XDG_CACHE_HOME:-$HOME/.cache}/sbx-up/$NAME"
 
 KITS=()
 case "$FLAVOR" in
   shell)
-    # A login bash, so the login profile runs.
     [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
     ;;
   all)
-    # Every agent's mixin, in agents/ order; a login bash to start them from.
-    while IFS= read -r agent; do add_agent_kit "$agent"; done < <(agent_names)
+    while IFS= read -r ref; do [ -n "$ref" ] && KITS+=(--kit "$ref"); done < <(env_kit_refs all)
     [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
     ;;
   *)
-    add_agent_kit "$FLAVOR"
+    while IFS= read -r ref; do [ -n "$ref" ] && KITS+=(--kit "$ref"); done < <(env_kit_refs "$FLAVOR")
+    [ ${#KITS[@]} -gt 0 ] || { echo "sbx-up: no pinned kit ref in $REPO/envs/$FLAVOR.sbxenv.yaml" >&2; exit 1; }
     if [ ${#ARGS[@]} -eq 0 ]; then
-      LAUNCH="$(agent_launch "$FLAVOR")"
-      [ -n "$LAUNCH" ] || { echo "sbx-up: no launch: line in $REPO/agents/$FLAVOR.ref" >&2; exit 1; }
+      LAUNCH="$(env_launch_cmd "$FLAVOR")"
+      [ -n "$LAUNCH" ] || { echo "sbx-up: no cmd in $REPO/envs/$FLAVOR.sbxenv.yaml" >&2; exit 1; }
       ARGS=(-lc "$LAUNCH")
     fi
     ;;
 esac
 
-if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
-  for dir in "$PROJECT"/.sbx-kits/*/; do
-    [ -d "$dir" ] || continue
-    dir="${dir%/}"
-    if [ -f "$dir/$(basename "$dir").yaml" ]; then
-      KITS+=(--kit "$dir")
-    else
-      echo "sbx-up: skipping $dir (no $(basename "$dir").yaml inside)" >&2
-    fi
-  done
-fi
-
+# Query existing sandboxes even in -n dry-run mode (read-only) so -n -k / -n -r -k match real runs.
 EXISTS=""
-if sbx ls -q 2>/dev/null | grep -qxF "$NAME"; then
-  EXISTS=1
+if command -v sbx >/dev/null 2>&1; then
+  if ! SBX_LIST="$(sbx ls -q)"; then
+    echo "sbx-up: failed to query sandboxes (is sbx running?)" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$SBX_LIST" | grep -qxF "$NAME"; then
+    EXISTS=1
+  fi
+elif [ -z "$DRY_RUN" ]; then
+  echo "sbx-up: sbx not found on PATH" >&2
+  exit 1
 fi
 
-# Reuse: `sbx run --name` restarts and attaches to the existing sandbox (see below). sealed reuses
-# only with -k; without it, a kept or left-behind sandbox is replaced.
 REUSE=""
-if [ -n "$EXISTS" ] && [ -z "$REBUILD" ] && { [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ]; }; then
+if [ -n "$EXISTS" ] && [ -z "$REBUILD" ] && [ -n "$SEALED_KEEP" ]; then
   REUSE=1
 fi
 
 [ -n "$YES" ] || [ -n "$DRY_RUN" ] || confirm
 
-# A fresh sealed start empties its workspace (a kept one being reused or rebuilt with -r -k keeps
-# it, and only gets it back if it went missing).
-if [ -n "$SEALED" ]; then
-  [ -n "$REUSE" ] || [ -n "$SEALED_KEEP" ] || run rm -rf "${PROJECT:?}"
-  run mkdir -p "$PROJECT"
-fi
-
-# Everything from here on, sbx included, runs in the workspace, so tmux (#{pane_current_path} in
-# tmux/agent.conf) names the window after the project or sealed-<flavor>, not the launch directory.
+[ -n "$REUSE" ] || [ -n "$SEALED_KEEP" ] || run rm -rf "${PROJECT:?}"
+run mkdir -p "$PROJECT"
 run cd "$PROJECT"
 
-# Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
-# sandboxes mount an empty directory, so there is nothing to lock.
-[ -n "$SEALED" ] || set_lock uchg "$PROJECT"
-
-# Reuse reads the sandbox's kits and workspace from its spec. Kits are left out on purpose: passing
-# a kit with build content would make sbx create the sandbox fresh. ARGS still go along, so
-# an agent flavor starts its agent.
 if [ -n "$REUSE" ]; then
-  if [ -n "$SEALED" ]; then
-    echo "sbx-up: reusing sandbox $NAME (sbx-up -r sealed -k ... to rebuild it, sealed without -k to start fresh)" >&2
-  else
-    echo "sbx-up: reusing sandbox $NAME (sbx-up -r $FLAVOR to rebuild it from the current kits)" >&2
-  fi
+  echo "sbx-up: reusing sandbox $NAME (sbx-up -r sealed -k ... to rebuild, omit -k to start fresh)" >&2
   CMD=(sbx run --name "$NAME")
   [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")
-  if [ -n "$DRY_RUN" ]; then
-    run "${CMD[@]}"
-    exit 0
-  fi
+  if [ -n "$DRY_RUN" ]; then run "${CMD[@]}"; exit 0; fi
   exec "${CMD[@]}"
 fi
 
@@ -659,12 +242,7 @@ if [ -n "$EXISTS" ]; then
 fi
 
 CMD=(sbx run --name "$NAME")
-# sealed: --rm (sbx 0.47.0+) removes the sandbox once the agent session exits; -k leaves it out so
-# the sandbox stays for the next `sealed -k`. sbx-up still execs sbx, since tmux/agent.conf tells
-# sandbox panes apart by their foreground process being `sbx`. A sandbox left behind by an
-# interrupted run is removed above on the next sealed start, and the workspace was emptied
-# before the skills step.
-[ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ] || CMD+=(--rm)
+[ -n "$SEALED_KEEP" ] || CMD+=(--rm)
 [ ${#KITS[@]} -eq 0 ] || CMD+=("${KITS[@]}")
 CMD+=("$REPO/shell-base" "$PROJECT")
 [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")

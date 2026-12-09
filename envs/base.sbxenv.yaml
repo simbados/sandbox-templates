@@ -1,0 +1,14 @@
+# Base environment for project sandboxes.
+# Compose with an agent overlay and a project's sbxenv.yaml:
+#   sbx env run --name <project>-claude \
+#     ~/projects/sandbox-templates/envs/base.sbxenv.yaml \
+#     ~/projects/sandbox-templates/envs/claude.sbxenv.yaml \
+#     ./sbxenv.yaml
+#
+# Relative paths resolve against this file's directory (envs/).
+# Note: Verify on the host whether `sbx env` accepts a local v3 workload kit in `agent:`
+# (`../shell-base`). If `sbx env` requires a built-in agent name, change `agent:` to `shell`
+# and convert shell-base to a mixin or publish it.
+schemaVersion: "1"
+agent: ../shell-base
+cmd: ["-l"]

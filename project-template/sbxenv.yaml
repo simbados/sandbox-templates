@@ -1,0 +1,22 @@
+# Project sandbox environment file.
+# Copy this file (and .sbx-kits/ if you need custom local mixins) into a project.
+#
+# Defaults to `clone: true` so the sandbox works on a private git clone inside the microVM and
+# cannot mutate host-trusted files (.git/hooks, .git/config, .sbx-kits, sbxenv.yaml).
+# Only switch to a direct mount (`workspace: .`) if you explicitly want live host edits.
+schemaVersion: "1"
+workspace:
+  path: .
+  clone: true
+# workspace: .
+
+kits:
+  - ./.sbx-kits/project
+  # Add more local or remote kits here as needed:
+  # - sbx/playwright:1.61.1
+
+# env:
+#   NODE_ENV: development
+# ports:
+#   - sandbox: 8787
+#     host: 8787

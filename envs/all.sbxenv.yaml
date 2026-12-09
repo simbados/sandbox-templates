@@ -1,0 +1,7 @@
+# All-agents overlay: installs every agent mixin and opens a login bash.
+# Digests are kept current by Renovate (see renovate.json).
+schemaVersion: "1"
+kits:
+  - sbx/antigravity-mixin:1.5.25@sha256:2f09b91a8c90e1abd0f2a19097498b9273e88dc896b10d881885bdebf30c2297
+  - sbx/claude-mixin:2.1.333@sha256:13d4617825e0770959a6f7dc509418e222e4c62801593b29cd285e2583e79ebf
+cmd: ["-l"]
