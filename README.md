@@ -92,6 +92,40 @@ sbx-up unlock [PATH]  # make the locked project files writable again, see below
 sbx-up rebuild-open   # in Rex or tmux: rebuild every open sandbox and reattach its tab
 ```
 
+### Shortcuts
+
+Short fish functions for the host (`~/.config/fish/config.fish`). `se` and `spp` target the
+`<project>-all` sandbox of the current git repo, also from one of its worktrees (or of the current
+directory outside git):
+
+```fish
+function sa  --description 'sbx-up all (sa -r rebuilds)'
+    sbx-up $argv all
+end
+function sr  --description 'sbx-up rebuild-open (sr -n dry-runs)'
+    sbx-up $argv rebuild-open
+end
+function __sbx_all --description 'name of the current project\'s <project>-all sandbox'
+    # The main checkout, also from a worktree in .worktrees/<name>; outside git, the current dir.
+    set -l dir (git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | string replace -rf '/\.git$' '')
+    test -n "$dir"; or set dir (pwd -P)
+    # Same name as sbx-up's slug: lowercase, other characters to -, no leading/double/trailing -.
+    set -l name (basename $dir | string lower | string replace -ra '[^a-z0-9.-]' - \
+        | string replace -r '^[^a-z0-9]*' '' | string replace -ra -- '-{2,}' - | string replace -r -- '-$' '')
+    test -n "$name"; or set name project
+    echo $name-all
+end
+function se  --description 'shell (or a command) in <project>-all'
+    test (count $argv) -gt 0; or set argv bash -l
+    set -l flags -i
+    isatty stdin; and isatty stdout; and set flags -it
+    sbx exec $flags (__sbx_all) $argv
+end
+function spp --description 'publish ports of <project>-all, e.g. spp 8080'
+    sbx port publish (__sbx_all) $argv
+end
+```
+
 `sbx-up rebuild-open` (run on the host, `-n` for a dry run) finds the
 [Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|all|<agent>`, or, when
 `rex` isn't installed, the tmux panes that do (all sessions of the default tmux server). It asks
