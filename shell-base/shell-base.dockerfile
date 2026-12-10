@@ -81,11 +81,13 @@ RUN echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries &&
     apt-config dump | grep Acquire::Retries
 
 # libatomic1 is a runtime library mise's node binaries need ("libatomic.so.1: cannot open shared
-# object file") that the minimal base image leaves out. The base image ships vim only as
-# /usr/bin/vim.basic: its packages are installed without running their setup scripts, so the usual
-# vim/vi links are missing.
-RUN sudo apt-get update && \
-    sudo apt-get install -y --no-install-recommends libatomic1 && \
+# object file") that the minimal base image leaves out. The base image installs packages without
+# running their setup scripts, so /etc/shells is missing (fish's postinst runs add-shell and fails
+# without it; update-shells creates it from /usr/share/debianutils/shells*) and the usual vim/vi
+# links are missing (vim is shipped only as /usr/bin/vim.basic).
+RUN sudo update-shells && \
+    sudo apt-get update && \
+    sudo apt-get install -y --no-install-recommends libatomic1 fish && \
     sudo rm -rf /var/lib/apt/lists/* && \
     sudo ln -sf /usr/bin/vim.basic /usr/local/bin/vim && \
     sudo ln -sf /usr/bin/vim.basic /usr/local/bin/vi
@@ -174,9 +176,6 @@ COPY --chown=agent:agent mise.toml /home/agent/.config/mise/config.toml
 COPY --chown=agent:agent mise.lock /home/agent/.config/mise/mise.lock
 
 RUN mise install --locked
-
-# Keep glow image rendering off by default (avoids feeding untrusted Markdown/SVG into image decoders).
-ENV GLOW_IMAGE_PROTOCOL=none
 
 # Ships the global agent guidance (package-manager and network-access rules) so it applies
 # regardless of which project directory a session starts in. The rules live in AGENTS.md so

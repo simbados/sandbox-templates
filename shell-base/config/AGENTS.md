@@ -33,7 +33,7 @@
 
 ## Documentation
 
-- Write plans, design notes, ideas, and reports as clean **Markdown** (`.md`) so they render well in `glow` on both laptop and mobile terminals.
+- Write plans, design notes, ideas, and reports as clean **Markdown** (`.md`) so they render well on both laptop and mobile terminals.
 - Include diagrams where they help understanding—use compact Unicode box-drawing diagrams (≤ 55 characters wide so they don't wrap on mobile).
 
 ## Coding Guidelines
