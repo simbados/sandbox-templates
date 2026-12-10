@@ -1,57 +1,73 @@
 ---
 name: cross-review
-disable-model-invocation: true
 description: >
-  On-demand cross-model code review: invokes the OTHER coding agent (agy/Gemini
-  from Claude Code, or claude from Antigravity) in read-only plan mode to get an
-  independent second opinion on a git diff. ONLY run when the user explicitly
-  invokes /cross-review or asks for a cross-model review — never run
-  automatically on changes.
+  On-demand cross-model code review: runs the peer agent (agy from Claude Code,
+  claude from Antigravity) in read-only plan mode on a git diff. ONLY run when
+  the user explicitly invokes /cross-review or asks for a cross-model review —
+  never automatically.
 ---
 
-# Cross-Model Review (`/cross-review`)
+# Cross-Model Review
 
-Get an independent, read-only code review from the peer model installed in this sandbox (`sbx-up all`). Never run this automatically—only when the user explicitly invokes it.
+## 1. Peer & Scope
 
-## Step 1: Pick the peer CLI
+- **Peer:** Claude Code → `agy`; Antigravity → `claude`. Check `command -v <peer>`; if missing,
+  tell the user to start with `sbx-up all` and stop.
+- **Scope:** Use what the user passed, otherwise:
+  1. Dirty tree (`git status --porcelain`): `git diff HEAD` + untracked files.
+  2. Feature branch: `git diff <default>...HEAD` where `<default>` is
+     `git rev-parse --abbrev-ref origin/HEAD 2>/dev/null | sed 's|^origin/||'` (fallback `main`).
+  3. On default branch: `git diff HEAD~1..HEAD` if `git rev-parse -q --verify HEAD~1`, else
+     `git show HEAD` (never hard-code an empty-tree hash; it differs for SHA-1 vs SHA-256).
+  - If nothing to review, tell the user and stop.
 
-- If you are **Claude Code**, the peer reviewer is **`agy`** (Google Antigravity / Gemini).
-- If you are **Antigravity (`agy`)**, the peer reviewer is **`claude`** (Claude Code).
+## 2. Run Peer (Read-Only Plan Mode)
 
-Check `command -v <peer>`. If it is not installed, stop and tell the user:
-> `<peer>` is not installed in this sandbox. Start the project with `sbx-up all` to enable cross-model reviews.
+Include the target scope in `$PROMPT` and instruct the peer to: inspect the diff and needed
+context read-only; not use skills, slash commands, or subagents; report only concrete **bugs,
+edge cases, security issues, and clear simplifications** (skip style nitpicks); cite `file:line`
+in concise Markdown.
 
-## Step 2: Determine what to review
+**Calling `agy` (from Claude Code)** — headless `agy` denies unlisted tools, so pass a temp
+`--settings` allow-list:
 
-Use whatever scope the user passed (e.g. a commit range, branch, or file path). If no scope was given:
-1. If `git status --porcelain` is non-empty, review uncommitted changes (`git diff HEAD` plus any untracked files).
-2. Otherwise, review the current branch against the default branch: resolve it with
-   `git rev-parse --abbrev-ref origin/HEAD 2>/dev/null | sed 's|^origin/||'` (falling back to
-   `main`), then run `git diff <default>...HEAD` (falling back to `HEAD~1..HEAD` if already on the
-   default branch).
+```bash
+ROOT=$(git rev-parse --show-toplevel)
+SETTINGS=$(mktemp --suffix=.json)
+cat > "$SETTINGS" <<EOF
+{"permissions": {"allow": [
+  "read_file($ROOT)",
+  "command(git show)", "command(git diff)", "command(git log)", "command(git status)",
+  "command(git ls-files)", "command(git blame)", "command(git rev-parse)",
+  "command(git rev-list)", "command(rg)", "command(grep)", "command(ls)",
+  "command(cat)", "command(head)", "command(wc)"
+]}}
+EOF
+agy -p "$PROMPT" --mode plan --settings "$SETTINGS" --print-timeout 300s
+rm -f "$SETTINGS"
+```
 
-Keep the diff bounded: if there is nothing to review, tell the user and stop.
+- Never pass `--disable-slash-commands` (breaks `--mode plan` read-only enforcement), `--mode auto`,
+  or `--dangerously-skip-permissions`; exclude write/exec tools (`sed`, `find`, `xargs`, interpreters).
+- `agy` may exit 2 after printing at the end of plan mode—use the output anyway. If it prints
+  `no output produced — a tool required the "<permission>" permission`, add the narrowest grant
+  and retry.
 
-## Step 3: Run the peer reviewer (read-only)
+**Calling `claude` (from Antigravity):**
 
-Run the peer CLI non-interactively in **read-only plan mode** so it cannot edit files or trigger recursive skills:
+```bash
+claude -p "$PROMPT" --permission-mode plan \
+  --allowedTools "Bash(git show:*)" "Bash(git diff:*)" "Bash(git log:*)"
+```
 
-- **Calling `agy` (from Claude Code):**
-  ```bash
-  agy -p "$PROMPT" --mode plan --disable-slash-commands --print-timeout 300s
-  ```
-- **Calling `claude` (from Antigravity):**
-  ```bash
-  claude -p "$PROMPT" --permission-mode plan
-  ```
+## 3. Act on Findings & Rounds
 
-Include the target scope (e.g. `git diff HEAD` or `git diff main...HEAD`) in `$PROMPT` and instruct the peer reviewer to:
-- Inspect the diff and any surrounding code it needs for context (read-only).
-- Focus only on concrete **bugs, edge cases, security issues, and clear simplifications** (skip style nitpicks).
-- Cite exact `file:line` locations and keep the response concise in Markdown.
-
-## Step 4: Present the review
-
-- Show the peer model's findings clearly, noting which model produced them.
-- Briefly flag any point where you disagree or where the peer missed local context.
-- **Do not apply fixes automatically**—wait for the user to tell you which findings to act on.
+- Check `git status` still matches pre-review state before editing (alert the user if the peer
+  modified anything). Present the findings and which model produced them.
+- Unless the user asked for review-only, evaluate each finding against the code:
+  - **Clearly correct:** fix and verify.
+  - **Incorrect / missing context:** skip and briefly say why.
+  - **Unsure / trade-off:** ask the user before changing anything.
+- **Multiple rounds** (e.g. "two rounds"): repeat review → fix → review for the requested rounds,
+  applying the same rule on every round (including the final one). Summarize fixed, skipped, and
+  any open questions.
