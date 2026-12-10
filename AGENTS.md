@@ -16,3 +16,11 @@ the agent guidance shipped inside the base image (`~/.claude/AGENTS.md` in every
 
 - `shell-base/shell-base.yaml` holds the sandbox's network allow list: hosts every project needs.
   Project-specific hosts belong in a project mixin.
+
+## Git
+
+- Never commit directly to `main`. Work in a git worktree on a new branch and open a pull request:
+  `git fetch origin && git worktree add -b <branch> .worktrees/<name> origin/main`. Use a flat
+  `<name>` without slashes (e.g. `feat-shortcuts` for `feat/shortcuts`), so removing the worktree
+  leaves no empty parent directory.
+- Ask the user before pushing the branch and opening the pull request.
