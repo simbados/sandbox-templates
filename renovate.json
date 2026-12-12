@@ -2,11 +2,11 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
   "minimumReleaseAge": "7 days",
-  // One PR a week: every update that has passed its minimumReleaseAge by Monday morning (UTC) is
+  // One PR a week: every update that has passed its minimumReleaseAge by Thursday morning (UTC) is
   // grouped into a single branch, majors included. The lockfile and pins stay, so the hash
   // workflow refreshes them on that one PR as before. Outside the window Renovate still keeps an
   // open PR up to date, but opens no new one.
-  "schedule": ["before 6am on monday"],
+  "schedule": ["before 6am on thursday"],
   "separateMajorMinor": false,
   // Renovate merges the weekly PR itself once every check on it has passed, i.e. after
   // update-hashes.yml has refreshed and committed the pins (it marks that commit as passed). Not
