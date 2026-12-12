@@ -1,0 +1,44 @@
+name: Verify Docker image signatures
+
+# Checks every pinned image digest (FROM in shell-base/shell-base.dockerfile, agents/*.ref) is
+# signed by Docker Hardened Images. Runs on Renovate's digest bumps too, so its automerge waits
+# for a passing check.
+on:
+  pull_request:
+    paths:
+      - "**/*.dockerfile"
+      - "**/Dockerfile*"
+      - "agents/*.ref"
+      - ".github/keys/dhi.pub"
+      - ".github/scripts/verify-image-signatures.sh"
+      - ".github/workflows/verify-image-signatures.yml"
+  push:
+    branches:
+      - main
+    paths:
+      - "**/*.dockerfile"
+      - "**/Dockerfile*"
+      - "agents/*.ref"
+      - ".github/keys/dhi.pub"
+      - ".github/scripts/verify-image-signatures.sh"
+      - ".github/workflows/verify-image-signatures.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  verify-image-signatures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch repository without third-party actions
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --quiet --depth=1 origin "${GITHUB_SHA}"
+          git checkout --quiet FETCH_HEAD
+
+      - name: Verify pinned image digests against Docker's DHI signing key
+        run: bash .github/scripts/verify-image-signatures.sh
