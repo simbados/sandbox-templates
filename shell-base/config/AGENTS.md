@@ -14,6 +14,8 @@
 - Before adding, importing, or installing any new dependency or tool—and before downloading, locking (`mise lock`, `uv lock`), or editing manifests—you **MUST** run the `scan-dependencies` skill and report the result.
 - If the scan is clean, you may install the package or tool without asking; state what you installed and why. Never proceed with a flagged dependency without explicit user approval.
 - When a missing package or tool would make the job significantly easier or more reliable (e.g. a real parser instead of hand-rolled regexes), install it after a clean scan rather than working around it.
+- Verify every download before using it: check the publisher's signature (GPG, minisign, `gh attestation verify`) or compare its SHA-256 with the checksum the publisher lists on its own release page. Pin that checksum where the download is scripted (Dockerfile, scripts). Never pipe a download into a shell (`curl … | sh`). If nothing is published to verify against, say so and ask before using it.
+- Install from lockfiles that pin exact versions and hashes (`uv sync --locked`, `npm ci`, `mise install` with `mise.lock`, `Package.resolved`), so nothing newer or different is pulled in unnoticed.
 
 ## Network Access
 
@@ -29,7 +31,7 @@
 
 - Commit your work yourself once a task or self-contained step is done and verified. Keep commits focused and explain what changed and why.
 - Use semantic commit messages: `[type] summary` (lowercase, imperative), with an optional body. Types: `feat`, `fix`, `chore`, `refactor`, `docs`, `test`. Example: `[feat] add default git config`.
-- Commits stay unsigned (`commit.gpgsign = false`); do not set up or attempt signing. Ask the user before pushing. When pushing a branch to a repo that requires signed commits, use `gh-push-verified` (creates a GitHub-signed Verified commit via the Git Data API without any signing key in the sandbox).
+- Commits stay unsigned (`commit.gpgsign = false`); do not set up or attempt signing. Ask the user before pushing. Never push to or create a remote for a project that has none yet. On GitHub, push with `gh-push-verified` instead of `git push` (creates GitHub-signed Verified commits via the Git Data API, no signing key in the sandbox); on other hosts, use `git push`.
 
 ## Documentation
 
