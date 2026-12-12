@@ -58,6 +58,12 @@
       "allowedVersions": "/^v?\\d*[02468]\\./"
     },
     {
+      // Docker images (sbx/shell in shell-base.dockerfile and sbx/*-mixin in agents/*.ref) wait
+      // 3 days instead of the global 7 so agent mixins that release almost daily stay current.
+      "matchDatasources": ["docker"],
+      "minimumReleaseAge": "3 days"
+    },
+    {
       // Docker Hardened Images overwrite a version tag when they rebuild it (e.g. sbx/shell:1.1.0
       // with security fixes), so the same tag gets new digests that have no release timestamp.
       // Since Renovate 42 (minimumReleaseAgeBehaviour defaults to "timestamp-required") such
