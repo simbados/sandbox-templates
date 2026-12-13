@@ -80,6 +80,7 @@ sbx-up shell          # shell-base + the project's .sbx-kits/ mixins, opens bash
 sbx-up claude         # ... + claude-mixin, starts Claude Code in auto mode
 sbx-up antigravity    # ... + antigravity-mixin, starts agy
 sbx-up all            # ... + every agent in agents/, opens bash with claude and agy installed
+sbx-up all claude     # the same <project>-all sandbox, started with claude instead of bash
 sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
 sbx-up -y claude      # start without the confirmation prompt
 sbx-up -n claude      # print the sbx commands instead of running them
@@ -99,8 +100,12 @@ Short fish functions for the host (`~/.config/fish/config.fish`). `se` and `spp`
 directory outside git):
 
 ```fish
-function sa  --description 'sbx-up all (sa -r rebuilds)'
-    sbx-up $argv all
+function sa  --description 'sbx-up all (sa -r rebuilds, sa claude starts claude in it)'
+    set -l flags
+    while set -q argv[1]; and string match -qr -- '^(-[a-z]|--help)$' $argv[1]
+        set -a flags $argv[1]; set -e argv[1]
+    end
+    sbx-up $flags all $argv
 end
 function sr  --description 'sbx-up rebuild-open (sr -n dry-runs)'
     sbx-up $argv rebuild-open
@@ -132,7 +137,7 @@ end
 once, then stops each `sbx` and builds every sandbox once (`sbx-up -b`, which runs `sbx create`):
 the first alone, so the shared shell-base layers are built once, the rest in parallel. Then it
 types `sbx-up -y <flavor> <project>` into the shell left in each tab or pane, which reattaches to
-the rebuilt sandbox; tabs whose build failed stay at the prompt. Running sessions end. Sealed
+the rebuilt sandbox (`all claude` for a tab started with `sbx-up all claude`); tabs whose build failed stay at the prompt. Running sessions end. Sealed
 sandboxes kept with `-k` are rebuilt too (keeping their workspace); sealed ones without `-k` are
 skipped, since they start fresh anyway.
 
