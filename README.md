@@ -129,10 +129,12 @@ end
 `sbx-up rebuild-open` (run on the host, `-n` for a dry run) finds the
 [Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|all|<agent>`, or, when
 `rex` isn't installed, the tmux panes that do (all sessions of the default tmux server). It asks
-once, then stops each `sbx` and types `sbx-up -r -y <flavor> <project>` into the shell that is
-left, so every tab or pane reattaches to its rebuilt sandbox. Running sessions end. Sealed
-sandboxes kept with `-k` are rebuilt too (`sbx-up -r -y sealed -k [-c NAME] <flavor>`, which keeps
-their workspace); sealed ones without `-k` are skipped, since they start fresh anyway.
+once, then stops each `sbx` and builds every sandbox once (`sbx-up -b`, which runs `sbx create`):
+the first alone, so the shared shell-base layers are built once, the rest in parallel. Then it
+types `sbx-up -y <flavor> <project>` into the shell left in each tab or pane, which reattaches to
+the rebuilt sandbox; tabs whose build failed stay at the prompt. Running sessions end. Sealed
+sandboxes kept with `-k` are rebuilt too (keeping their workspace); sealed ones without `-k` are
+skipped, since they start fresh anyway.
 
 Before it changes anything, `sbx-up` shows the sandbox name, whether it creates, reuses or
 recreates it, the directory it mounts and the kits it applies, then waits for `y`:
