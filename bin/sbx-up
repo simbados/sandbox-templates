@@ -7,8 +7,9 @@
 #   sbx-up [-n] [-r] [-y] shell   [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/ mixins, opens bash
 #   sbx-up [-n] [-r] [-y] AGENT   [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
 #                                            the agent: claude (Claude Code), antigravity (agy)
-#   sbx-up [-n] [-r] [-y] all     [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash with
-#                                            all of them installed (sandbox <project>-all)
+#   sbx-up [-n] [-r] [-y] all [AGENT] [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash
+#                                            with all of them installed (sandbox <project>-all), or
+#                                            starts AGENT in it (`sbx-up all claude`)
 #   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT [-- ARGS...]
 #                                            throwaway sandbox sealed-<flavor>, or
 #                                            sealed-<flavor>-NAME with -c: an empty workspace, no
@@ -81,7 +82,8 @@
 # Then it types `sbx-up -y <flavor> <project>` (or `sbx-up -y sealed -k [-c NAME] <flavor>`) into
 # the shell left in each tab or pane, which reattaches to the rebuilt sandbox. Tabs whose sandbox
 # failed to build stay at their shell prompt. Running sessions end (Claude Code's
-# history lives in the removed sandbox), and own launch ARGS fall back to the defaults. Sealed
+# history lives in the removed sandbox), and own launch ARGS fall back to the defaults (a tab
+# started with `sbx-up all AGENT` gets `all AGENT` again). Sealed
 # sandboxes without -k (sbx run --rm) are skipped, they start fresh anyway, and so are tmux panes
 # whose own process is sbx (no shell would be left).
 # Rex needs rex and jq (part of macOS 15+); tmux needs only tmux.
@@ -248,12 +250,15 @@ TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_NAMES=(); TE
 #   add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
 #     (ps: sbx run --name shop-claude ...)
 #     =>  TERM_NAMES+=(shop-claude), TERM_ARGS+=('claude /Users/me/projects/shop')
+#     (ps: sbx run --name shop-all -- -lc claude --permission-mode auto)
+#     =>  TERM_NAMES+=(shop-all), TERM_ARGS+=('all claude /Users/me/projects/shop')
 #   add_terminal "" %3 20112 /Users/me/.cache/sbx-up/sealed-claude-test
 #     (ps: sbx run --name sealed-claude-test /Users/me/projects/sandbox-templates/shell-base ...)
 #     =>  TERM_NAMES+=(sealed-claude-test), TERM_ARGS+=('sealed -k -c test claude')
 add_terminal() {
   local session="$1" target="$2" pid="$3" cwd="$4" label="${2:-}" args name flavor rest cmd
-  args="$(ps -o args= -p "$pid" 2>/dev/null)" || return 0
+  # -ww: macOS's ps cuts the line at the terminal width (79 columns without one).
+  args="$(ps -ww -o args= -p "$pid" 2>/dev/null)" || return 0
   name="$(sed -n 's/^.* --name \([^ ]*\).*$/\1/p' <<<"$args")"
   case "$name" in
     "") echo "sbx-up: skipping $label: sbx without --name ($args)" >&2; return 0 ;;
@@ -264,7 +269,7 @@ add_terminal() {
       rest="${name#sealed-}"
       flavor="${rest%%-*}"
       [ "$rest" = "$flavor" ] && rest="" || rest="${rest#*-}"
-      cmd="sealed -k${rest:+ -c $(printf '%q' "$rest")} $flavor"
+      cmd="sealed -k${rest:+ -c $(printf '%q' "$rest")} $flavor$(all_agent "$flavor" "$args")"
       if [ "$cwd" != "${XDG_CACHE_HOME:-$HOME/.cache}/sbx-up/$name" ]; then
         echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not its sealed workspace" >&2
         return 0
@@ -272,7 +277,7 @@ add_terminal() {
       ;;
     *)
       flavor="${name##*-}"
-      cmd="$flavor $(printf '%q' "$cwd")"
+      cmd="$flavor$(all_agent "$flavor" "$args") $(printf '%q' "$cwd")"
       if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
         echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
         return 0
@@ -285,6 +290,18 @@ add_terminal() {
   fi
   TERM_SESSIONS+=("$session"); TERM_TARGETS+=("$target"); TERM_PIDS+=("$pid")
   TERM_CWDS+=("$cwd"); TERM_NAMES+=("$name"); TERM_ARGS+=("$cmd")
+}
+
+# For an all sandbox, prints " AGENT" when its sbx runs that agent's launch line (sbx-up all AGENT).
+#   all_agent all 'sbx run --name shop-all -- -lc claude --permission-mode auto'  =>  ' claude'
+all_agent() {
+  local agent launch
+  [ "$1" = all ] || return 0
+  while IFS= read -r agent; do
+    launch="$(agent_launch "$agent")"
+    [ -n "$launch" ] || continue
+    case "$2" in *" -- -lc $launch") printf ' %s' "$agent"; return 0 ;; esac
+  done < <(agent_names)
 }
 
 # Finds the Rex terminals running sbx: `rex block call process` reports the foreground process.
@@ -579,6 +596,18 @@ case "${1:-}" in
     ;;
 esac
 
+# all AGENT: the all sandbox, started with that agent instead of bash.
+ALL_AGENT=""
+if [ "$FLAVOR" = all ] && [ $# -gt 0 ] && [ "$1" != shell ] && [ "$1" != all ] && is_flavor "$1"; then
+  # `all claude` with a ./claude directory and no PATH after it could mean either.
+  if [ -d "$1" ] && { [ $# -eq 1 ] || [ "$2" = "--" ]; }; then
+    echo "sbx-up: $1 is an agent and a directory here: \`all $1 .\` starts the agent, \`all ./$1\` mounts the directory" >&2
+    exit 2
+  fi
+  ALL_AGENT="$1"
+  shift
+fi
+
 if [ -n "$SEALED" ]; then
   # A fixed, emptied directory instead of the project: nothing from the host is mounted.
   NAME="sealed-$FLAVOR${SEALED_NAME:+-$SEALED_NAME}"
@@ -611,25 +640,26 @@ add_agent_kit() {
 }
 
 KITS=()
+LAUNCH_AGENT=""
 case "$FLAVOR" in
-  shell)
-    # A login bash, so the login profile runs.
-    [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
-    ;;
+  shell) ;;
   all)
-    # Every agent's mixin, in agents/ order; a login bash to start them from.
+    # Every agent's mixin, in agents/ order.
     while IFS= read -r agent; do add_agent_kit "$agent"; done < <(agent_names)
-    [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
+    LAUNCH_AGENT="$ALL_AGENT"
     ;;
   *)
     add_agent_kit "$FLAVOR"
-    if [ ${#ARGS[@]} -eq 0 ]; then
-      LAUNCH="$(agent_launch "$FLAVOR")"
-      [ -n "$LAUNCH" ] || { echo "sbx-up: no launch: line in $REPO/agents/$FLAVOR.ref" >&2; exit 1; }
-      ARGS=(-lc "$LAUNCH")
-    fi
+    LAUNCH_AGENT="$FLAVOR"
     ;;
 esac
+# Default ARGS: the agent's launch: line, otherwise a login bash, so the login profile runs.
+if [ ${#ARGS[@]} -eq 0 ] && [ -n "$LAUNCH_AGENT" ]; then
+  LAUNCH="$(agent_launch "$LAUNCH_AGENT")"
+  [ -n "$LAUNCH" ] || { echo "sbx-up: no launch: line in $REPO/agents/$LAUNCH_AGENT.ref" >&2; exit 1; }
+  ARGS=(-lc "$LAUNCH")
+fi
+[ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
 
 if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
   for dir in "$PROJECT"/.sbx-kits/*/; do
