@@ -22,32 +22,6 @@ ENV NPM_CONFIG_MIN_RELEASE_AGE=7 \
     NPM_CONFIG_ALLOW_FILE=root \
     NPM_CONFIG_ALLOW_REMOTE=root
 
-# The same presets as a file, for tools that read ~/.npmrc instead of npm's environment.
-RUN mkdir -p ~/.config/pnpm ~/.config/uv && \
-    cat <<'EOF' >> ~/.npmrc
-min-release-age=7
-ignore-scripts=true
-update-notifier=false
-allow-git=root
-allow-directory=root
-allow-file=root
-allow-remote=root
-EOF
-
-RUN cat <<'EOF' > ~/.config/pnpm/config.yaml
-minimumReleaseAge: 10080
-
-minimumReleaseAgeStrict: true
-
-trustPolicy: no-downgrade
-
-blockExoticSubdeps: true
-EOF
-
-RUN cat <<'EOF' > ~/.config/uv/uv.toml
-exclude-newer = "7 days"
-EOF
-
 # The same 7-day minimum release age for the other package managers a project may bring in through
 # its mixin. Environment variables where the tool reads one, since they beat a project's own config:
 # - cargo (Rust 1.100+): versions published less than 7 days ago are ignored unless already in
@@ -56,41 +30,80 @@ EOF
 #   the option but not the P<n>D form and fails, so recreate venvs that pin it.
 # - yarn (4.12+, Berry; Classic 1.x has no age gate): YARN_ENABLE_SCRIPTS=false is the default,
 #   set anyway so a project's .yarnrc.yml can't turn install scripts on.
+# - uv: the variable also beats a project's exclude-newer, so a project that pins an older fixed
+#   date for reproducible resolution gets "7 days" instead. One-off exception:
+#   UV_EXCLUDE_NEWER=2025-01-01 uv lock (or --exclude-newer on the command line).
 ENV CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days" \
     PIP_UPLOADED_PRIOR_TO=P7D \
     YARN_NPM_MINIMAL_AGE_GATE=7d \
-    YARN_ENABLE_SCRIPTS=false
+    YARN_ENABLE_SCRIPTS=false \
+    UV_EXCLUDE_NEWER="7 days"
 
-# bun (1.3+) has no environment variable for this; it reads a global ~/.bunfig.toml, which a
-# project's bunfig.toml can override. 604800 seconds = 7 days.
-RUN cat <<'EOF' > ~/.bunfig.toml
+# The same presets as files, in one layer, for tools that read a config file instead of the
+# environment: ~/.npmrc (tools other than npm), pnpm, uv and bun. bun (1.3+) has no environment
+# variable for this; it reads a global ~/.bunfig.toml, which a project's bunfig.toml can override.
+# pnpm's minimumReleaseAge is in minutes (10080 = 7 days), bun's in seconds (604800 = 7 days).
+RUN <<'SH'
+set -eu
+mkdir -p ~/.config/pnpm ~/.config/uv
+cat <<'EOF' >> ~/.npmrc
+min-release-age=7
+ignore-scripts=true
+update-notifier=false
+allow-git=root
+allow-directory=root
+allow-file=root
+allow-remote=root
+EOF
+cat <<'EOF' > ~/.config/pnpm/config.yaml
+minimumReleaseAge: 10080
+
+minimumReleaseAgeStrict: true
+
+trustPolicy: no-downgrade
+
+blockExoticSubdeps: true
+EOF
+cat <<'EOF' > ~/.config/uv/uv.toml
+exclude-newer = "7 days"
+EOF
+cat <<'EOF' > ~/.bunfig.toml
 [install]
 minimumReleaseAge = 604800
 EOF
+SH
 
 # apt over HTTPS and without retries. The base image (sbx/shell, Debian 13) lists Debian's archive
 # and Docker's hardened package repo (dhi.io) as http:// sources in /etc/apt/sources.list.d/*.sources.
 # apt checks package signatures either way; HTTPS keeps a man-in-the-middle from serving anything
 # at all, and no retries closes the hole where apt trusted a tampered package on a retried
 # download. Changing APT_BUMP_DATE re-runs this step and the ones after it.
+# The check after the sed fails the build if any source still uses http://, also in a
+# sources.list or *.list file the sed doesn't touch (a future base image could add one), or if
+# grep can't read them (only exit status 1, no match, passes).
 ARG APT_BUMP_DATE=2026-11-22
 RUN echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries && \
     dpkg -s ca-certificates >/dev/null && \
     sudo sed -i 's|http://|https://|g' /etc/apt/sources.list.d/*.sources && \
     grep -h '^URIs' /etc/apt/sources.list.d/*.sources && \
+    { grep -rnE '^[^#]*http://' /etc/apt/sources.list.d $(ls -d /etc/apt/sources.list 2>/dev/null); \
+      [ $? -eq 1 ] || { echo "apt sources above still use http:// (or can't be read)" >&2; exit 1; }; } && \
     apt-config dump | grep Acquire::Retries
 
 # libatomic1 is a runtime library mise's node binaries need ("libatomic.so.1: cannot open shared
 # object file") that the minimal base image leaves out. The base image installs packages without
 # running their setup scripts, so /etc/shells is missing (fish's postinst runs add-shell and fails
-# without it; update-shells creates it from /usr/share/debianutils/shells*) and the usual vim/vi
-# links are missing (vim is shipped only as /usr/bin/vim.basic).
+# without it; update-shells creates it from /usr/share/debianutils/shells*), and so are the links
+# those scripts normally register: vim/vi (vim is shipped only as /usr/bin/vim.basic) and `pager`,
+# a link to less that Debian's git (and man) page through; without it `git diff` fails with
+# "cannot run pager".
 RUN sudo update-shells && \
     sudo apt-get update && \
-    sudo apt-get install -y --no-install-recommends libatomic1 fish && \
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 fish && \
     sudo rm -rf /var/lib/apt/lists/* && \
     sudo ln -sf /usr/bin/vim.basic /usr/local/bin/vim && \
-    sudo ln -sf /usr/bin/vim.basic /usr/local/bin/vi
+    sudo ln -sf /usr/bin/vim.basic /usr/local/bin/vi && \
+    sudo ln -sf /usr/bin/less /usr/local/bin/pager
 
 # Upgrades the base image's packages to the current Debian and DHI updates (security fixes
 # published since the image was built). Like every layer it is cached: it only re-runs when an
@@ -122,7 +135,8 @@ RUN sudo apt-get update && \
 # checked in addition to the live GPG verification,
 # so a build always gets the exact same reviewed bytes rather than "whatever is currently signed".
 #
-# Requires curl and gnupg, which the base image ships.
+# Requires curl and gnupg, which the base image ships. --proto '=https' also covers GitHub's
+# redirect to its download host, so neither download can be downgraded to plain HTTP.
 COPY --chown=agent:agent keys/mise-release.asc /tmp/mise-release.asc
 
 RUN set -eu; \
@@ -133,8 +147,8 @@ RUN set -eu; \
         *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     MISE_ASSET="mise-v${MISE_VERSION}-${MISE_PLATFORM}"; \
-    curl -fsSL -o /tmp/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/${MISE_ASSET}"; \
-    curl -fsSL -o /tmp/SHASUMS256.asc "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/SHASUMS256.asc"; \
+    curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/mise "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/${MISE_ASSET}"; \
+    curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/SHASUMS256.asc "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/SHASUMS256.asc"; \
     export GNUPGHOME="$(mktemp -d)"; \
     gpg --batch --import /tmp/mise-release.asc; \
     gpg --batch --yes --output /tmp/SHASUMS256.txt --decrypt /tmp/SHASUMS256.asc; \
@@ -177,12 +191,9 @@ COPY --chown=agent:agent mise.lock /home/agent/.config/mise/mise.lock
 
 RUN mise install --locked
 
-# Ships the global agent guidance (package-manager and network-access rules) so it applies
-# regardless of which project directory a session starts in. The rules live in AGENTS.md so
-# other agents can read them too; CLAUDE.md only imports it (`@AGENTS.md`, resolved relative to
-# CLAUDE.md), which is why both files must land in the same directory.
-RUN mkdir -p ~/.claude
-COPY --chown=agent:agent config/CLAUDE.md config/AGENTS.md /home/agent/.claude/
+# The user-level config directories the COPYs below fill, created first so they are agent-owned
+# rather than created root-owned by COPY. ~/.local/bin already exists (mise step).
+RUN mkdir -p ~/.claude ~/.config/helix ~/.config/git ~/.config/hunk/extensions
 
 # Claude Code's classic renderer instead of its fullscreen one, which became the default when the
 # `tui` setting is unset. Fullscreen captures the mouse, so drags no longer reach tmux copy mode
@@ -193,8 +204,6 @@ ENV CLAUDE_CODE_NO_FLICKER=0
 
 # Ships a default helix config (theme) as the user-level config in ~/.config/helix/, so it applies
 # in every project; a project's own .helix/ still overrides it.
-# mkdir first so ~/.config/helix is agent-owned rather than created root-owned by COPY.
-RUN mkdir -p ~/.config/helix
 COPY --chown=agent:agent config/helix/config.toml /home/agent/.config/helix/config.toml
 
 # Make helix (installed via mise, see shell-base/mise.toml) the default editor for git, sudoedit
@@ -205,27 +214,22 @@ ENV EDITOR=hx VISUAL=hx
 # Ships a default git config (identity, unsigned commits, aliases) as the user-level config. It goes
 # to git's XDG path ~/.config/git/config rather than ~/.gitconfig, so anything that writes
 # ~/.gitconfig at runtime cannot replace it (values set there still win).
-# mkdir first so ~/.config/git is agent-owned rather than created root-owned by COPY.
-RUN mkdir -p ~/.config/git ~/.local/bin
 COPY --chown=agent:agent config/git/gitconfig /home/agent/.config/git/config
 COPY --chown=agent:agent --chmod=0755 config/git/gh-push-verified /home/agent/.local/bin/gh-push-verified
 
-# Debian's git pages through `pager` (as do man and others), a link to less that the package's setup
-# script normally registers. The base image installs packages without running those scripts, so
-# the link is missing and `git diff` fails with "cannot run pager". Same fix as the vim links in
-# apt-packages.dockerfile, but here, so adding it didn't rebuild the toolchain layers.
-RUN sudo ln -sf /usr/bin/less /usr/local/bin/pager
-
 # Ships a default hunk config (theme, view settings) as the user-level config in ~/.config/hunk/,
 # so it applies in every project; a repo's own .hunk/config.toml still overrides it.
-# mkdir first so ~/.config/hunk is agent-owned rather than created root-owned by COPY.
-RUN mkdir -p ~/.config/hunk
 COPY --chown=agent:agent config/hunk/hunk.toml /home/agent/.config/hunk/config.toml
 
 # Extension that shows a toast and rings the terminal bell when the agent comments or replies in a
 # live review (see the file's header).
-RUN mkdir -p ~/.config/hunk/extensions
 COPY --chown=agent:agent config/hunk/agent-notify.ts /home/agent/.config/hunk/extensions/agent-notify.ts
+
+# Ships the global agent guidance (package-manager and network-access rules) so it applies
+# regardless of which project directory a session starts in. The rules live in AGENTS.md so
+# other agents can read them too; CLAUDE.md only imports it (`@AGENTS.md`, resolved relative to
+# CLAUDE.md), which is why both files must land in the same directory.
+COPY --chown=agent:agent config/CLAUDE.md config/AGENTS.md /home/agent/.claude/
 
 # Ships this repo's agent skills (shell-base/skills/<name>/SKILL.md) in the image. shell-base.yaml
 # declares one com.docker.sandbox/agent-skill@1 entry per skill, and sbx exposes each at
