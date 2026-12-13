@@ -20,6 +20,9 @@
 #   sbx-up [-n] [-y] rebuild-open            rebuild every sandbox open in a Rex terminal (or,
 #                                            without rex, a tmux pane) and reattach each
 #                                            terminal to it (see below)
+#   sbx-up [-n] [-y] reopen [-- CMD...]      the same without the rebuild: stop the sessions, run
+#                                            CMD (`reopen -- brew upgrade sbx`), reattach each
+#                                            terminal to its sandbox as it was (see below)
 #
 #   PATH   project directory, mounted as the workspace (default: current directory); for kit and
 #          unlock, the project to act on. For kit, the
@@ -86,6 +89,9 @@
 # started with `sbx-up all AGENT` gets `all AGENT` again). Sealed
 # sandboxes without -k (sbx run --rm) are skipped, they start fresh anyway, and so are tmux panes
 # whose own process is sbx (no shell would be left).
+# reopen finds and stops the same terminals, then runs CMD (e.g. `brew upgrade sbx`, which ends
+# every session anyway) and types the same `sbx-up -y ...` into each one. Nothing is rebuilt: the
+# sandboxes keep their files and history (`/resume` in Claude Code), sbx-up just restarts them.
 # Rex needs rex and jq (part of macOS 15+); tmux needs only tmux.
 #
 # Project mixins: every .sbx-kits/<name>/ directory that holds <name>.yaml is added with --kit, in
@@ -368,7 +374,8 @@ type_into() {
 }
 
 # Rebuilds every sandbox open in a Rex terminal, or, without rex, in a tmux pane, and reattaches
-# the terminal to it (see the header). The project is the sbx process's working directory
+# the terminal to it (see the header). With REOPEN set, runs REOPEN_CMD instead of rebuilding.
+#   reopen -- brew upgrade sbx  =>  kill 19968; brew upgrade sbx; type_into ... 'sbx-up -y claude ...' The project is the sbx process's working directory
 # (sbx-up cds there).
 #   Rex tab or tmux pane: foreground sbx (pid 19968, cwd ~/projects/shop), `sbx run --name shop-claude ...`
 #     =>  kill 19968
@@ -377,37 +384,41 @@ type_into() {
 #   kept sealed: `sbx run --name sealed-claude-test ...` (no --rm)
 #     =>  sbx-up -b -y sealed -k -c test claude; type_into ... 'sbx-up -y sealed -k -c test claude'
 rebuild_open() {
-  local where i tries name logs pids=() built=" " failed=" "
+  local where i tries name logs pids=() built=" " failed=" " stuck=" " what="rebuild" cmd_failed=""
+  [ -z "$REOPEN" ] || what="reopen"
   if command -v rex >/dev/null 2>&1; then
     where="Rex terminal"
     find_rex_terminals
   elif command -v tmux >/dev/null 2>&1; then
     where="tmux pane"
     if ! tmux list-sessions >/dev/null 2>&1; then
-      echo "sbx-up: rex not found and no tmux server running, nothing to rebuild" >&2
-      return 0
+      echo "sbx-up: rex not found and no tmux server running, nothing to $what" >&2
+      [ ${#REOPEN_CMD[@]} -eq 0 ] || run "${REOPEN_CMD[@]}"
+      return
     fi
     find_tmux_terminals
   else
-    echo "sbx-up: neither rex nor tmux found (run rebuild-open on the host)" >&2
+    echo "sbx-up: neither rex nor tmux found (run sbx-up on the host)" >&2
     exit 1
   fi
 
   if [ ${#TERM_TARGETS[@]} -eq 0 ]; then
     echo "sbx-up: no sandbox open in a $where" >&2
-    return 0
+    [ ${#REOPEN_CMD[@]} -eq 0 ] || run "${REOPEN_CMD[@]}"
+    return
   fi
 
   {
-    echo "rebuild and reattach in each ${where} (running sessions end):"
+    echo "$what${REOPEN_CMD[*]:+ (${REOPEN_CMD[*]})} and reattach in each ${where} (running sessions end):"
     for i in "${!TERM_TARGETS[@]}"; do
       printf '  %-28s %s\n' "${TERM_NAMES[$i]}" "$(tilde "${TERM_CWDS[$i]}")"
     done
   } >&2
-  [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Rebuild? [y/N] "
+  [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Go on? [y/N] "
 
   # Stop every session first, waiting up to 10 seconds each, so no sandbox is in use while it
-  # is rebuilt and each command lands at a shell prompt.
+  # is rebuilt and each command lands at a shell prompt. A tab whose sbx doesn't exit is left
+  # alone (stuck), and for a rebuild so is its sandbox.
   for i in "${!TERM_TARGETS[@]}"; do run kill "${TERM_PIDS[$i]}" || true; done
   for i in "${!TERM_TARGETS[@]}"; do
     [ -z "$DRY_RUN" ] || break
@@ -416,41 +427,56 @@ rebuild_open() {
       sleep 0.5; tries=$((tries + 1))
     done
     if kill -0 "${TERM_PIDS[$i]}" 2>/dev/null; then
-      echo "sbx-up: ${TERM_NAMES[$i]}: sbx (pid ${TERM_PIDS[$i]}) did not exit, not rebuilding it" >&2
-      failed+="${TERM_NAMES[$i]} "
+      echo "sbx-up: ${TERM_NAMES[$i]}: sbx (pid ${TERM_PIDS[$i]}) did not exit, left alone" >&2
+      stuck+="$i "
+      [ -n "$REOPEN" ] || failed+="${TERM_NAMES[$i]} "
     fi
   done
 
-  # Build each sandbox once: the first in the foreground, filling the build cache, then the rest
-  # in parallel, each logging to a file that is shown when it fails (-n runs them one by one).
-  logs="$(mktemp -d)"
-  for i in "${!TERM_TARGETS[@]}"; do
-    name="${TERM_NAMES[$i]}"
-    case "$built$failed" in *" $name "*) continue ;; esac
-    if [ "$built" = " " ] || [ -n "$DRY_RUN" ]; then
-      eval "\"\$0\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" || failed+="$name "
-    else
-      eval "\"\$0\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" >"$logs/$name" 2>&1 &
-      pids+=("$!:$name")
+  if [ -n "$REOPEN" ]; then
+    # Run REOPEN_CMD with every session stopped. The tabs are reattached even if it fails, since
+    # their sessions are gone either way, but only once sbx answers again: otherwise sbx-up in
+    # each tab couldn't tell the sandbox exists.
+    if [ ${#REOPEN_CMD[@]} -gt 0 ]; then
+      run "${REOPEN_CMD[@]}" || { cmd_failed=1; echo "sbx-up: ${REOPEN_CMD[*]} failed, reattaching anyway" >&2; }
     fi
-    built+="$name "
-  done
-  for i in "${pids[@]}"; do
-    name="${i#*:}"
-    wait "${i%%:*}" || { failed+="$name "; cat "$logs/$name" >&2; }
-  done
-  rm -rf "$logs"
+    if [ -z "$DRY_RUN" ] && ! sbx ls -q >/dev/null; then
+      echo "sbx-up: sbx ls fails, not reattaching; run sbx-up reopen once sbx works again" >&2
+      return 1
+    fi
+  else
+    # Build each sandbox once: the first in the foreground, filling the build cache, then the
+    # rest in parallel, each logging to a file that is shown when it fails (-n runs them one by one).
+    logs="$(mktemp -d)"
+    for i in "${!TERM_TARGETS[@]}"; do
+      name="${TERM_NAMES[$i]}"
+      case "$built$failed" in *" $name "*) continue ;; esac
+      if [ "$built" = " " ] || [ -n "$DRY_RUN" ]; then
+        eval "\"\$0\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" || failed+="$name "
+      else
+        eval "\"\$0\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" >"$logs/$name" 2>&1 &
+        pids+=("$!:$name")
+      fi
+      built+="$name "
+    done
+    for i in "${pids[@]}"; do
+      name="${i#*:}"
+      wait "${i%%:*}" || { failed+="$name "; cat "$logs/$name" >&2; }
+    done
+    rm -rf "$logs"
+  fi
 
   for i in "${!TERM_TARGETS[@]}"; do
+    case "$stuck" in *" $i "*) continue ;; esac
     case "$failed" in
       *" ${TERM_NAMES[$i]} "*)
-        echo "sbx-up: ${TERM_NAMES[$i]} not rebuilt, its $where left alone" >&2
+        echo "sbx-up: ${TERM_NAMES[$i]} skipped, its $where left alone" >&2
         continue ;;
     esac
     type_into "$i" "sbx-up -y ${TERM_ARGS[$i]}" ||
       echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?)" >&2
   done
-  [ "$failed" = " " ]
+  [ "$failed" = " " ] && [ "$stuck" = " " ] && [ -z "$cmd_failed" ]
 }
 
 run() {
@@ -528,6 +554,8 @@ DRY_RUN=""
 REBUILD=""
 BUILD_ONLY=""
 YES=""
+REOPEN=""
+REOPEN_CMD=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -n) DRY_RUN=1; shift ;;
@@ -583,8 +611,15 @@ case "${1:-}" in
     [ -n "$DRY_RUN" ] || echo "sbx-up: unlocked; the next sbx-up start locks them again" >&2
     exit 0
     ;;
-  rebuild-open)
+  rebuild-open|reopen)
+    [ "$1" = rebuild-open ] || REOPEN=1
     shift
+    if [ -n "$REOPEN" ] && [ "${1:-}" = "--" ]; then
+      shift
+      [ $# -gt 0 ] || usage
+      REOPEN_CMD=("$@")
+      set --
+    fi
     [ $# -eq 0 ] || usage
     rebuild_open
     exit 0
@@ -674,7 +709,10 @@ if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
 fi
 
 EXISTS=""
-if sbx ls -q 2>/dev/null | grep -qxF "$NAME"; then
+# Fail closed: if sbx can't list its sandboxes (e.g. still restarting after an update), an existing
+# sandbox would look missing and be created again from scratch.
+SANDBOXES="$(sbx ls -q)" || { echo "sbx-up: sbx ls failed, is sbx running?" >&2; exit 1; }
+if grep -qxF "$NAME" <<<"$SANDBOXES"; then
   EXISTS=1
 fi
 
