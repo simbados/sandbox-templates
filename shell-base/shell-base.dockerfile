@@ -22,30 +22,31 @@ ENV NPM_CONFIG_MIN_RELEASE_AGE=7 \
     NPM_CONFIG_ALLOW_FILE=root \
     NPM_CONFIG_ALLOW_REMOTE=root
 
-# The same 7-day minimum release age for the other package managers a project may bring in through
-# its mixin. Environment variables where the tool reads one, since they beat a project's own config:
-# - cargo (Rust 1.100+): versions published less than 7 days ago are ignored unless already in
-#   Cargo.lock. One-off exception: CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update ...
-# - pip (26.1+; the base image ships 26.3): only files uploaded at least 7 days ago. pip 26.0 knows
-#   the option but not the P<n>D form and fails, so recreate venvs that pin it.
-# - yarn (4.12+, Berry; Classic 1.x has no age gate): YARN_ENABLE_SCRIPTS=false is the default,
-#   set anyway so a project's .yarnrc.yml can't turn install scripts on.
-# - uv: the variable also beats a project's exclude-newer, so a project that pins an older fixed
-#   date for reproducible resolution gets "7 days" instead. One-off exception:
-#   UV_EXCLUDE_NEWER=2025-01-01 uv lock (or --exclude-newer on the command line).
-ENV CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days" \
-    PIP_UPLOADED_PRIOR_TO=P7D \
-    YARN_NPM_MINIMAL_AGE_GATE=7d \
-    YARN_ENABLE_SCRIPTS=false \
-    UV_EXCLUDE_NEWER="7 days"
+# YARN_ENABLE_SCRIPTS=false is yarn's (4+, Berry) default; set as an environment variable anyway,
+# like npm's ignore-scripts above, so a project's .yarnrc.yml can't turn install scripts on.
+ENV YARN_ENABLE_SCRIPTS=false
 
-# The same presets as files, in one layer, for tools that read a config file instead of the
-# environment: ~/.npmrc (tools other than npm), pnpm, uv and bun. bun (1.3+) has no environment
-# variable for this; it reads a global ~/.bunfig.toml, which a project's bunfig.toml can override.
-# pnpm's minimumReleaseAge is in minutes (10080 = 7 days), bun's in seconds (604800 = 7 days).
+# The same 7-day minimum release age for every package manager a project may bring in through its
+# mixin, as user-level config files only, so a project's own config can still set its own value
+# (e.g. a fixed date for reproducible resolution, or a shorter age for an urgent fix). Each file
+# applies only with the agent's HOME, like ~/.npmrc. All of them in one layer:
+# - ~/.npmrc: npm's presets above, for tools other than npm that read only the file.
+# - pnpm: minimumReleaseAge in minutes (10080 = 7 days); pnpm-workspace.yaml overrides it.
+# - uv: a project's pyproject.toml or uv.toml overrides it. A uv.lock made without exclude-newer
+#   (e.g. on the host) counts as outdated here; `UV_EXCLUDE_NEWER=false uv sync --locked`
+#   installs it anyway, or set exclude-newer in the project and run `uv lock`.
+# - pip (26.1+; the base image ships 26.3): only files uploaded at least 7 days ago. pip has no
+#   project config file; a venv's pip.conf or --uploaded-prior-to overrides it. pip 26.0 knows
+#   the option but not the P<n>D form and fails, so recreate venvs that pin it.
+# - cargo (Rust 1.100+; none in the image, so untested here): $CARGO_HOME/config.toml, ~/.cargo
+#   by default; a project's .cargo/config.toml overrides it. Versions published less than 7 days
+#   ago are ignored unless already in Cargo.lock.
+# - yarn (4.12+, Berry; Classic 1.x has no age gate; none in the image, so untested here): the
+#   ~/.yarnrc.yml in the home folder; a project's .yarnrc.yml overrides it.
+# - bun (1.3+): minimumReleaseAge in seconds (604800 = 7 days); a project's bunfig.toml overrides it.
 RUN <<'SH'
 set -eu
-mkdir -p ~/.config/pnpm ~/.config/uv
+mkdir -p ~/.config/pnpm ~/.config/uv ~/.config/pip ~/.cargo
 cat <<'EOF' >> ~/.npmrc
 min-release-age=7
 ignore-scripts=true
@@ -67,6 +68,17 @@ EOF
 cat <<'EOF' > ~/.config/uv/uv.toml
 exclude-newer = "7 days"
 EOF
+cat <<'EOF' > ~/.config/pip/pip.conf
+[global]
+uploaded-prior-to = P7D
+EOF
+cat <<'EOF' > ~/.cargo/config.toml
+[registry]
+global-min-publish-age = "7 days"
+EOF
+cat <<'EOF' > ~/.yarnrc.yml
+npmMinimalAgeGate: 7d
+EOF
 cat <<'EOF' > ~/.bunfig.toml
 [install]
 minimumReleaseAge = 604800
@@ -86,7 +98,7 @@ RUN echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries &&
     dpkg -s ca-certificates >/dev/null && \
     sudo sed -i 's|http://|https://|g' /etc/apt/sources.list.d/*.sources && \
     grep -h '^URIs' /etc/apt/sources.list.d/*.sources && \
-    { grep -rnE '^[^#]*http://' /etc/apt/sources.list.d $(ls -d /etc/apt/sources.list 2>/dev/null); \
+    { grep -RniE '^[^#]*http://' /etc/apt/sources.list.d $(ls -d /etc/apt/sources.list 2>/dev/null); \
       [ $? -eq 1 ] || { echo "apt sources above still use http:// (or can't be read)" >&2; exit 1; }; } && \
     apt-config dump | grep Acquire::Retries
 
