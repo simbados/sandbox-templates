@@ -91,6 +91,7 @@ sbx-up sealed -k claude  # sealed, but kept after the session; run again to reat
 sbx-up kit [PATH]     # copy project-template/.sbx-kits/ into a project
 sbx-up unlock [PATH]  # make the locked project files writable again, see below
 sbx-up rebuild-open   # in Rex or tmux: rebuild every open sandbox and reattach its tab
+sbx-up reopen -- brew upgrade sbx  # update sbx, then reattach every open tab (no rebuild)
 ```
 
 ### Shortcuts
@@ -109,6 +110,9 @@ function sa  --description 'sbx-up all (sa -r rebuilds, sa claude starts claude 
 end
 function sr  --description 'sbx-up rebuild-open (sr -n dry-runs)'
     sbx-up $argv rebuild-open
+end
+function sup --description 'update sbx and reattach every open sandbox tab (sup -n dry-runs)'
+    sbx-up $argv reopen -- brew upgrade sbx
 end
 function __sbx_all --description 'name of the current project\'s <project>-all sandbox'
     # The main checkout, also from a worktree in .worktrees/<name>; outside git, the current dir.
@@ -140,6 +144,10 @@ types `sbx-up -y <flavor> <project>` into the shell left in each tab or pane, wh
 the rebuilt sandbox (`all claude` for a tab started with `sbx-up all claude`); tabs whose build failed stay at the prompt. Running sessions end. Sealed
 sandboxes kept with `-k` are rebuilt too (keeping their workspace); sealed ones without `-k` are
 skipped, since they start fresh anyway.
+
+`sbx-up reopen -- brew upgrade sbx` (`sup`) does the same without the rebuild, for when sbx itself
+has to restart: it stops the sessions, runs the command, then reattaches every tab or pane. The
+sandboxes keep their files and Claude Code history (`/resume`); only the running sessions end.
 
 Before it changes anything, `sbx-up` shows the sandbox name, whether it creates, reuses or
 recreates it, the directory it mounts and the kits it applies, then waits for `y`:
