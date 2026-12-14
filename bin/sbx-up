@@ -319,10 +319,16 @@ all_agent() {
 #   Rex tab: foreground sbx (pid 19968, cwd ~/projects/shop)
 #     =>  add_terminal session:01a0... block:01a1... 19968 /Users/me/projects/shop
 find_rex_terminals() {
-  local session block info
+  local session block info sessions blocks
   command -v jq >/dev/null 2>&1 || { echo "sbx-up: jq not found (needed to read rex output)" >&2; exit 1; }
+  # Each listing is captured before the loop reads it: a failure inside `done < <(...)` is lost,
+  # and a failed listing would look like no terminals, ending sessions sbx-up can't reattach.
+  sessions="$(rex ls --json </dev/null | jq -r '.sessions[].session_id')" ||
+    { echo "sbx-up: rex ls failed, cannot find the Rex terminals" >&2; exit 1; }
   while IFS= read -r session; do
     [ -n "$session" ] || continue
+    blocks="$(rex block ls -s "$session" -q --short=false </dev/null)" ||
+      { echo "sbx-up: rex block ls failed for session $session, cannot find its terminals" >&2; exit 1; }
     while IFS= read -r block; do
       [ -n "$block" ] || continue
       if ! info="$(rex block call -s "$session" -b "$block" process 2>&1 </dev/null)"; then
@@ -332,8 +338,8 @@ find_rex_terminals() {
       [ "$(jq -r '.foreground.name // ""' <<<"$info")" = sbx ] || continue
       add_terminal "$session" "$block" \
         "$(jq -r '.foreground.pid // ""' <<<"$info")" "$(jq -r '.foreground.cwd // ""' <<<"$info")"
-    done < <(rex block ls -s "$session" -q --short=false </dev/null)
-  done < <(rex ls --json </dev/null | jq -r '.sessions[].session_id')
+    done <<<"$blocks"
+  done <<<"$sessions"
 }
 
 # Finds the tmux panes running sbx, across all sessions of the default tmux server. The foreground
@@ -343,7 +349,9 @@ find_rex_terminals() {
 #   pane %3, shell pid 812, foreground sbx pid 19968, path ~/projects/shop
 #     =>  add_terminal "" %3 19968 /Users/me/projects/shop
 find_tmux_terminals() {
-  local pane shell_pid cmd cwd fg
+  local pane shell_pid cmd cwd fg panes
+  panes="$(tmux list-panes -a -F $'#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}')" ||
+    { echo "sbx-up: tmux list-panes failed, cannot find the tmux panes" >&2; exit 1; }
   while IFS=$'\t' read -r pane shell_pid cmd cwd; do
     [ "$cmd" = sbx ] || continue
     fg="$(ps -o tpgid= -p "$shell_pid" 2>/dev/null | tr -d ' ')"
@@ -356,21 +364,22 @@ find_tmux_terminals() {
       continue
     fi
     add_terminal "" "$pane" "$fg" "$cwd"
-  done < <(tmux list-panes -a -F $'#{pane_id}\t#{pane_pid}\t#{pane_current_command}\t#{pane_current_path}')
+  done <<<"$panes"
 }
 
-# Types a command into terminal i (Rex block or tmux pane) and presses enter.
+# Types a command into terminal i (Rex block or tmux pane) and presses enter; fails, without
+# pressing enter, if the text can't be sent.
 #   type_into 0 'sbx-up -r -y claude /Users/me/projects/shop'
 #     Rex   =>  rex send -s session:01a0... -b block:01a1... '...'; rex send-key ... enter
 #     tmux  =>  tmux send-keys -t %3 -l '...'; tmux send-keys -t %3 Enter
 type_into() {
   local i="$1" text="$2"
   if [ -n "${TERM_SESSIONS[$i]}" ]; then
-    run rex send -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" "$text"
-    run rex send-key -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" enter
+    run rex send -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" "$text" &&
+      run rex send-key -s "${TERM_SESSIONS[$i]}" -b "${TERM_TARGETS[$i]}" enter
   else
-    run tmux send-keys -t "${TERM_TARGETS[$i]}" -l "$text"
-    run tmux send-keys -t "${TERM_TARGETS[$i]}" Enter
+    run tmux send-keys -t "${TERM_TARGETS[$i]}" -l "$text" &&
+      run tmux send-keys -t "${TERM_TARGETS[$i]}" Enter
   fi
 }
 
@@ -386,6 +395,7 @@ type_into() {
 #     =>  sbx-up -b -y sealed -k -c test claude; type_into ... 'sbx-up -y sealed -k -c test claude'
 rebuild_open() {
   local where i tries name logs pids=() built=" " failed=" " stuck=" " what="rebuild" cmd_failed=""
+  local type_failed=""
   [ -z "$REOPEN" ] || what="reopen"
   if command -v rex >/dev/null 2>&1; then
     where="Rex terminal"
@@ -441,9 +451,23 @@ rebuild_open() {
     if [ ${#REOPEN_CMD[@]} -gt 0 ]; then
       run "${REOPEN_CMD[@]}" || { cmd_failed=1; echo "sbx-up: ${REOPEN_CMD[*]} failed, reattaching anyway" >&2; }
     fi
-    if [ -z "$DRY_RUN" ] && ! sbx ls -q >/dev/null; then
-      echo "sbx-up: sbx ls fails, not reattaching; run sbx-up reopen once sbx works again" >&2
-      return 1
+    # The daemon may still be restarting after an update: wait up to 60 seconds. Running reopen
+    # again wouldn't help, since the sessions are gone and it can't find the terminals any more.
+    if [ -z "$DRY_RUN" ]; then
+      tries=0
+      until sbx ls -q >/dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ $tries -lt 30 ] || break
+        sleep 2
+      done
+      if [ $tries -ge 30 ]; then
+        echo "sbx-up: sbx ls still fails after 60 seconds, not reattaching; once sbx works, run:" >&2
+        for i in "${!TERM_TARGETS[@]}"; do
+          case "$stuck" in *" $i "*) continue ;; esac
+          printf '  in %s %-12s  sbx-up -y %s\n' "$where" "${TERM_TARGETS[$i]}" "${TERM_ARGS[$i]}" >&2
+        done
+        return 1
+      fi
     fi
   else
     # Build each sandbox once: the first in the foreground, filling the build cache, then the
@@ -474,10 +498,12 @@ rebuild_open() {
         echo "sbx-up: ${TERM_NAMES[$i]} skipped, its $where left alone" >&2
         continue ;;
     esac
-    type_into "$i" "sbx-up -y ${TERM_ARGS[$i]}" ||
-      echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?)" >&2
+    if ! type_into "$i" "sbx-up -y ${TERM_ARGS[$i]}"; then
+      type_failed=1
+      echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?); run there: sbx-up -y ${TERM_ARGS[$i]}" >&2
+    fi
   done
-  [ "$failed" = " " ] && [ "$stuck" = " " ] && [ -z "$cmd_failed" ]
+  [ "$failed" = " " ] && [ "$stuck" = " " ] && [ -z "$cmd_failed" ] && [ -z "$type_failed" ]
 }
 
 run() {
@@ -726,6 +752,17 @@ fi
 
 [ -n "$YES" ] || [ -n "$DRY_RUN" ] || confirm
 
+# Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
+# sandboxes mount an empty directory, so there is nothing to lock.
+[ -n "$SEALED" ] || set_lock uchg "$PROJECT"
+
+# Remove the sandbox being replaced before touching its workspace: if removal fails, set -e stops
+# here and the old sandbox keeps its files.
+if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
+  echo "sbx-up: removing existing sandbox $NAME" >&2
+  run sbx rm -f "$NAME"
+fi
+
 # A fresh sealed start empties its workspace (a kept one being reused or rebuilt with -r -k keeps
 # it, and only gets it back if it went missing).
 if [ -n "$SEALED" ]; then
@@ -736,10 +773,6 @@ fi
 # Everything from here on, sbx included, runs in the workspace, so tmux (#{pane_current_path} in
 # tmux/agent.conf) names the window after the project or sealed-<flavor>, not the launch directory.
 run cd "$PROJECT"
-
-# Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
-# sandboxes mount an empty directory, so there is nothing to lock.
-[ -n "$SEALED" ] || set_lock uchg "$PROJECT"
 
 # Reuse reads the sandbox's kits and workspace from its spec. Kits are left out on purpose: passing
 # a kit with build content would make sbx create the sandbox fresh. ARGS still go along, so
@@ -759,18 +792,12 @@ if [ -n "$REUSE" ]; then
   exec "${CMD[@]}"
 fi
 
-if [ -n "$EXISTS" ]; then
-  echo "sbx-up: removing existing sandbox $NAME" >&2
-  run sbx rm -f "$NAME"
-fi
-
 CMD=(sbx run --name "$NAME")
 [ -z "$BUILD_ONLY" ] || CMD=(sbx create --name "$NAME")
 # sealed: --rm (sbx 0.47.0+) removes the sandbox once the agent session exits; -k leaves it out so
 # the sandbox stays for the next `sealed -k`. sbx-up still execs sbx, since tmux/agent.conf tells
 # sandbox panes apart by their foreground process being `sbx`. A sandbox left behind by an
-# interrupted run is removed above on the next sealed start, and the workspace was emptied
-# before the skills step.
+# interrupted run is removed above on the next sealed start, before its workspace is emptied.
 [ -n "$BUILD_ONLY" ] || [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ] || CMD+=(--rm)
 [ ${#KITS[@]} -eq 0 ] || CMD+=("${KITS[@]}")
 CMD+=("$REPO/shell-base" "$PROJECT")
