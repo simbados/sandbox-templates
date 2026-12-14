@@ -1,0 +1,7 @@
+# Docker's codex-mixin (OpenAI Codex CLI), pinned by digest; Renovate keeps it current. With
+# `sbx secret set openai` it uses an API key or ChatGPT sign-in through the proxy; without one,
+# codex asks you to log in inside the sandbox. The mixin seeds ~/.codex/config.toml with
+# approval_policy = "never" and sandbox_mode = "danger-full-access" (the sandbox is the boundary).
+# launch: what `sbx-up codex` runs in the sandbox (bash -lc '<launch>').
+sbx/codex-mixin:0.177.4@sha256:c3391ffaa17b9d83c65fc050d751a16afa8da0565db7c4f332b5680d3ed4fcd1
+launch: codex

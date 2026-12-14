@@ -1,7 +1,7 @@
 # sandbox-templates
 
 Reusable Docker Sandboxes (`sbx`) bases for a shell and coding agents (Claude Code, Google
-Antigravity), plus `sbx-up`, which recreates a project's sandbox from them with the project's own
+Antigravity, OpenAI Codex), plus `sbx-up`, which recreates a project's sandbox from them with the project's own
 additions. Renovate keeps the base image, tool versions and the agent mixins up to date.
 
 ## Pieces
@@ -21,6 +21,10 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
     Google Antigravity (`agy`) and Google's allow list. With `sbx secret set google` it uses a
     Gemini API key through the proxy; without one, `agy` signs in with a Google account
     (subscription), and that login is stored inside the sandbox.
+  - `codex.ref`: [`sbx/codex-mixin`](https://hub.docker.com/r/sbx/codex-mixin) adds OpenAI Codex
+    (`codex`) and OpenAI's allow list. With `sbx secret set openai` it uses an API key or ChatGPT
+    sign-in through the proxy; without one, `codex` asks you to log in inside the sandbox. The
+    mixin runs codex without approvals or its own sandbox (the sbx sandbox is the boundary).
 - `bin/sbx-up`: composes shell-base and the agent mixins with a project's mixins and (re)creates the sandbox.
 - `project-template/`: a starting `.sbx-kits/` for projects.
 
@@ -79,7 +83,8 @@ From a project directory, on the host:
 sbx-up shell          # shell-base + the project's .sbx-kits/ mixins, opens bash
 sbx-up claude         # ... + claude-mixin, starts Claude Code in auto mode
 sbx-up antigravity    # ... + antigravity-mixin, starts agy
-sbx-up all            # ... + every agent in agents/, opens bash with claude and agy installed
+sbx-up codex          # ... + codex-mixin, starts codex
+sbx-up all            # ... + every agent in agents/, opens bash with claude, agy and codex installed
 sbx-up all claude     # the same <project>-all sandbox, started with claude instead of bash
 sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
 sbx-up -y claude      # start without the confirmation prompt

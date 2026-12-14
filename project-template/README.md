@@ -8,7 +8,8 @@ directory:
 sbx-up shell     # shell-base + this project's mixins, opens bash
 sbx-up claude    # ... + Docker's claude-mixin, starts Claude Code
 sbx-up antigravity  # ... + Docker's antigravity-mixin, starts agy (Google Antigravity)
-sbx-up all       # ... + every agent, opens bash with claude and agy installed
+sbx-up codex     # ... + Docker's codex-mixin, starts codex (OpenAI Codex)
+sbx-up all       # ... + every agent, opens bash with claude, agy and codex installed
 ```
 
 `sbx-up` adds every `.sbx-kits/<name>/` that holds `<name>.yaml` as a mixin (`--kit`), so a project
