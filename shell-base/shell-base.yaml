@@ -32,7 +32,8 @@ capabilities:
 
   # Agent skills bundled in the image (shell-base/skills/, copied by shell-base.dockerfile), one entry
   # per skill directory. sbx (0.48.0+) exposes each at <destination>/<name> in every skills
-  # directory a kit in the sandbox declares; claude-mixin declares /home/agent/.claude/skills.
+  # directory a kit in the sandbox declares; claude-mixin declares /home/agent/.claude/skills,
+  # codex-mixin /home/agent/.agents/skills.
   # Optional, because a plain shell sandbox declares no skills directory and would otherwise
   # refuse to start. sbx never overwrites a skill of the same name from the host's sbx skills
   # store: the bundled one is then skipped without an error, so don't keep copies of these

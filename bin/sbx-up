@@ -6,7 +6,8 @@
 #
 #   sbx-up [-n] [-r] [-y] shell   [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/ mixins, opens bash
 #   sbx-up [-n] [-r] [-y] AGENT   [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
-#                                            the agent: claude (Claude Code), antigravity (agy)
+#                                            the agent: claude (Claude Code), antigravity (agy),
+#                                            codex (OpenAI Codex)
 #   sbx-up [-n] [-r] [-y] all [AGENT] [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash
 #                                            with all of them installed (sandbox <project>-all), or
 #                                            starts AGENT in it (`sbx-up all claude`)
@@ -109,8 +110,8 @@
 #     -- -lc 'claude --permission-mode auto'
 # and `sbx-up sealed claude` runs the same without the project kit, named sealed-claude, on an
 # empty ~/.cache/sbx-up/sealed-claude, with --rm so sbx removes it once Claude Code exits.
-# `sbx-up all` runs shop-all with one --kit per agent (agents/antigravity.ref, agents/claude.ref)
-# and `-- -l`: a bash in which `claude` and `agy` are both installed.
+# `sbx-up all` runs shop-all with one --kit per agent (agents/antigravity.ref, agents/claude.ref,
+# agents/codex.ref) and `-- -l`: a bash in which `claude`, `agy` and `codex` are all installed.
 set -eo pipefail
 
 usage() {

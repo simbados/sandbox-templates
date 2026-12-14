@@ -243,15 +243,21 @@ COPY --chown=agent:agent config/hunk/agent-notify.ts /home/agent/.config/hunk/ex
 # CLAUDE.md), which is why both files must land in the same directory.
 COPY --chown=agent:agent config/CLAUDE.md config/AGENTS.md /home/agent/.claude/
 
+# The same guidance for Codex, which reads ~/.codex/AGENTS.md and has no import syntax, so it gets
+# a copy. codex-mixin adds its own context to that file (agent-context), as claude-mixin does to
+# ~/.claude/CLAUDE.md, where sbx keeps the file's own content and adds a marked block.
+COPY --chown=agent:agent config/AGENTS.md /home/agent/.codex/AGENTS.md
+
 # Ships this repo's agent skills (shell-base/skills/<name>/SKILL.md) in the image. shell-base.yaml
 # declares one com.docker.sandbox/agent-skill@1 entry per skill, and sbx exposes each at
 # <destination>/<name> in every skills directory a kit in the sandbox declares
-# (agent-skills@1; claude-mixin declares /home/agent/.claude/skills). The sources stay outside
+# (agent-skills@1; claude-mixin declares /home/agent/.claude/skills, codex-mixin
+# /home/agent/.agents/skills). The sources stay outside
 # any discovery directory, since sbx assembles those itself.
 COPY skills /usr/share/shell-base/skills
 
 # Antigravity (agy) does not declare com.docker.sandbox/agent-skills@1, so sbx only exposes the
-# bundled skills above to Claude (~/.claude/skills). Symlink them into agy's global skills
+# bundled skills above to Claude and Codex. Symlink them into agy's global skills
 # directory (~/.gemini/config/skills) so agy discovers them too.
 RUN mkdir -p /home/agent/.gemini/config && \
     ln -sfn /usr/share/shell-base/skills /home/agent/.gemini/config/skills
