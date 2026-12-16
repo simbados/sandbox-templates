@@ -262,6 +262,12 @@ COPY skills /usr/share/shell-base/skills
 RUN mkdir -p /home/agent/.gemini/config && \
     ln -sfn /usr/share/shell-base/skills /home/agent/.gemini/config/skills
 
+# orch (shell-base/orch/, Python standard library only): the agent you work with asks the other
+# agents for a read-only review; the cross-review skill drives it. Root-owned like the skills, so
+# the tool that judges an agent's work isn't writable without sudo. Last, since it changes most.
+COPY orch /usr/share/shell-base/orch
+RUN ln -sfn /usr/share/shell-base/orch/orch /home/agent/.local/bin/orch
+
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the
 # workload with the image's ENTRYPOINT plus any arguments after `--`. sbx/shell's own entrypoint
 # is `bash -c 'exec "$@"' bash`, which expects a whole command, but sbx-up passes bash options

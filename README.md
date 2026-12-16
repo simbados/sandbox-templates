@@ -9,8 +9,8 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
 - `shell-base/`: v3 workload kit. Docker's hardened Debian 13 sandbox
   ([`sbx/shell`](https://hub.docker.com/r/sbx/shell)) with Docker, fish,
   mise (node, hunk, helix), supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, the shared agent guidance
-  (`shell-base/config/AGENTS.md`), a default helix config (`shell-base/config/helix/`), the agent skills (`shell-base/skills/`) and a base network allow
-  list. sbx builds it from this directory.
+  (`shell-base/config/AGENTS.md`), a default helix config (`shell-base/config/helix/`), the agent skills (`shell-base/skills/`), `orch` (cross-agent reviews, see
+  below) and a base network allow list. sbx builds it from this directory.
   Project-specific tools such as pnpm or uv go in the project's `.sbx-kits/`.
 - `agents/`: one `<agent>.ref` per coding agent: Docker's mixin for it, pinned by digest, and a
   `launch:` line with the command its sandbox starts. Adding a file adds a flavor to `sbx-up`.
@@ -207,6 +207,21 @@ The agent skills in `shell-base/skills/` ship inside shell-base as bundled skill
 with `sbx-up -r`. sbx skips a bundled skill when its host skills store (`sbx skills ls`) already
 holds one of the same name, so remove the copies the old `bin/install-skills` put there once, with `sbx skills rm hunk-diff`
 and `sbx skills rm scan-dependencies`.
+
+### Cross-agent reviews (orch)
+
+In an `all` sandbox, the agent you work with can ask the other two for a review: type
+`/cross-review` (one round) or `/cross-review 3` (up to three rounds, unattended) in claude, agy or
+codex. The skill runs `orch`, which:
+
+- snapshots the current work, uncommitted and new files included, without touching it;
+- runs every other agent headless and read-only, in parallel, each in its own detached worktree;
+- checks afterwards that no reviewer changed its copy;
+- lets one agent group duplicate findings, but Python keeps every finding and decides the verdict
+  (`approved`, `changes`, `needs_decision`, `incomplete`).
+
+The driver then fixes what is clearly right, skips what is wrong and collects the unsure findings
+for you, reported once at the end. Details: [`shell-base/orch/README.md`](shell-base/orch/README.md).
 
 `sbx-up kit` copies the template into a project's `.sbx-kits/` and leaves mixins the project
 already has alone.

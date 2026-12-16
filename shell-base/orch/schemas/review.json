@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findings"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["title", "severity", "file", "line", "detail"],
+        "properties": {
+          "title": {"type": "string"},
+          "severity": {"type": "string", "enum": ["blocking", "nit"]},
+          "file": {"type": "string"},
+          "line": {"type": "integer"},
+          "detail": {"type": "string"}
+        }
+      }
+    }
+  }
+}

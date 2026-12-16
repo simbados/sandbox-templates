@@ -1,73 +1,78 @@
 ---
 name: cross-review
 description: >
-  On-demand cross-model code review: runs the peer agent (agy from Claude Code,
-  claude from Antigravity) in read-only plan mode on a git diff. ONLY run when
-  the user explicitly invokes /cross-review or asks for a cross-model review —
-  never automatically.
+  On-demand cross-model code review through orch: the other installed agents (claude, agy,
+  codex) review the current work read-only and in parallel, Python decides the verdict, and you
+  fix the findings, for several rounds if asked (/cross-review 3). ONLY run when the user
+  explicitly invokes /cross-review or asks for a cross-model review — never automatically.
 ---
 
-# Cross-Model Review
+# Cross-Model Review (orch)
 
-## 1. Peer & Scope
+`orch` runs the review; you are the driver. Check `command -v orch`; if it is missing, tell the
+user the sandbox needs a rebuild from current sandbox-templates (`sbx-up -r all`) and stop.
 
-- **Peer:** Claude Code → `agy`; Antigravity → `claude`. Check `command -v <peer>`; if missing,
-  tell the user to start with `sbx-up all` and stop.
-- **Scope:** Use what the user passed, otherwise:
-  1. Dirty tree (`git status --porcelain`): `git diff HEAD` + untracked files.
-  2. Feature branch: `git diff <default>...HEAD` where `<default>` is
-     `git rev-parse --abbrev-ref origin/HEAD 2>/dev/null | sed 's|^origin/||'` (fallback `main`).
-  3. On default branch: `git diff HEAD~1..HEAD` if `git rev-parse -q --verify HEAD~1`, else
-     `git show HEAD` (never hard-code an empty-tree hash; it differs for SHA-1 vs SHA-256).
-  - If nothing to review, tell the user and stop.
+## Arguments
 
-## 2. Run Peer (Read-Only Plan Mode)
+- A number is the round limit: `/cross-review 3`. Default: 1 round (review only, then fix).
+- `review only`: report the findings, change nothing.
+- Anything else (e.g. `-r codex`, `--base main`) is passed on to `orch review`.
 
-Include the target scope in `$PROMPT` and instruct the peer to: inspect the diff and needed
-context read-only; not use skills, slash commands, or subagents; report only concrete **bugs,
-edge cases, security issues, and clear simplifications** (skip style nitpicks); cite `file:line`
-in concise Markdown.
+## One round
 
-**Calling `agy` (from Claude Code)** — headless `agy` denies unlisted tools, so pass a temp
-`--settings` allow-list:
+1. **Start** (returns at once; reviewers are every other agent):
 
-```bash
-ROOT=$(git rev-parse --show-toplevel)
-SETTINGS=$(mktemp --suffix=.json)
-cat > "$SETTINGS" <<EOF
-{"permissions": {"allow": [
-  "read_file($ROOT)",
-  "command(git show)", "command(git diff)", "command(git log)", "command(git status)",
-  "command(git ls-files)", "command(git blame)", "command(git rev-parse)",
-  "command(git rev-list)", "command(rg)", "command(grep)", "command(ls)",
-  "command(cat)", "command(head)", "command(wc)"
-]}}
-EOF
-agy -p "$PROMPT" --mode plan --settings "$SETTINGS" --print-timeout 300s
-rm -f "$SETTINGS"
+   ```bash
+   orch review --self <you> --context "<one or two sentences: what this change is for>" [--prev <last id>]
+   ```
+
+   `<you>` is `claude`, `agy` or `codex`. It reviews the current checkout against where it left
+   the default branch, **uncommitted and new files included**; nothing is changed. Pass
+   `--prev <id>` from round 2 on, so the reviewers check the earlier findings.
+
+2. **Wait**: `orch wait <id>`. It returns within 8 minutes. On exit code 20 ("still running"),
+   run the same command again. Don't start a second review meanwhile.
+
+3. **Read the result.** Exit codes: 0 `approved`, 10 `changes`, 11 `needs_decision`,
+   12 `incomplete`, 1 error. Each finding has an ID (`B1` blocking, `N1` nit), the reviewers who
+   reported it, `file:line` and a short detail; the full text is in the `findings.json` it names.
+   `DISPUTED` means reviewers disagree on its severity; `merger suggests dismissing` means one
+   agent thinks it's wrong.
+
+4. **Check `git status`** still shows only your own changes (orch never touches the checkout; if
+   anything else changed, stop and tell the user).
+
+5. **Handle each finding** against the code (unless `review only`):
+   - **Clearly right:** fix it and verify (run the tests).
+   - **Wrong or missing context:** skip it, note one line why.
+   - **Unsure, a trade-off, DISPUTED or suggested for dismissal:** don't ask now. Park it for the
+     user and go on.
+
+## Rounds
+
+With a round limit above 1, repeat: fix, then the next round with `--prev <last id>`. Stop at the
+first of:
+
+| Stop when | |
+|---|---|
+| `approved` | done |
+| the round limit is reached | |
+| only parked findings are left | they need the user |
+| the same findings come back after your fix | no progress; don't spend more tokens |
+| `incomplete` twice in a row, or an error | tell the user what failed (see the reviewers line) |
+
+`incomplete` once: run the round again. It means a reviewer failed (timeout, no valid answer, or
+it changed its checkout), so the verdict can't count.
+
+## Report (once, at the end)
+
+```
+cross-review: 3 rounds, approved | changes | needs_decision
+fixed:   B1 X-Forwarded-For trusted (agy, codex), B2 …
+skipped: N1 naming: style only
+for you: 1. reset the counter after a successful login? (codex, blocking)
+         2. 5/min: codex says too low, agy says fine (DISPUTED)
 ```
 
-- Never pass `--disable-slash-commands` (breaks `--mode plan` read-only enforcement), `--mode auto`,
-  or `--dangerously-skip-permissions`; exclude write/exec tools (`sed`, `find`, `xargs`, interpreters).
-- `agy` may exit 2 after printing at the end of plan mode—use the output anyway. If it prints
-  `no output produced — a tool required the "<permission>" permission`, add the narrowest grant
-  and retry.
-
-**Calling `claude` (from Antigravity):**
-
-```bash
-claude -p "$PROMPT" --permission-mode plan \
-  --allowedTools "Bash(git show:*)" "Bash(git diff:*)" "Bash(git log:*)"
-```
-
-## 3. Act on Findings & Rounds
-
-- Check `git status` still matches pre-review state before editing (alert the user if the peer
-  modified anything). Present the findings and which model produced them.
-- Unless the user asked for review-only, evaluate each finding against the code:
-  - **Clearly correct:** fix and verify.
-  - **Incorrect / missing context:** skip and briefly say why.
-  - **Unsure / trade-off:** ask the user before changing anything.
-- **Multiple rounds** (e.g. "two rounds"): repeat review → fix → review for the requested rounds,
-  applying the same rule on every round (including the final one). Summarize fixed, skipped, and
-  any open questions.
+Ask the parked questions together, then offer one more round after the user answers. Don't
+commit or push unless the user asks.
