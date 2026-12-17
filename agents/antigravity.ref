@@ -2,5 +2,5 @@
 # it current. Without `sbx secret set google`, agy signs in with a Google account (subscription);
 # that login is stored inside the sandbox, unlike the proxy-managed API key.
 # launch: what `sbx-up antigravity` runs in the sandbox (bash -lc '<launch>').
-sbx/antigravity-mixin:1.5.27@sha256:15324196108103c4f561cd90ff956f6a635f484149318e9718ec70244f2754bc
+sbx/antigravity-mixin:1.5.30@sha256:8bd891df99d2b249df84b560f6e47e50ef38c6bdb39232f5635bdb84049919c7
 launch: agy

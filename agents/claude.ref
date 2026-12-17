@@ -1,4 +1,4 @@
 # Docker's claude-mixin (Claude Code), pinned by digest; Renovate keeps it current.
 # launch: what `sbx-up claude` runs in the sandbox (bash -lc '<launch>').
-sbx/claude-mixin:2.1.340@sha256:a9ee49565d09b4f82727f326445d6b007fc494dac7a447286a8c01807f3dac1e
+sbx/claude-mixin:2.1.346@sha256:576298802a54c09b9a83c1c501dac960d16ce3db2d1fbf4e083b4932e0e6ffe8
 launch: claude --permission-mode auto
