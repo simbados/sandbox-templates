@@ -58,9 +58,19 @@ def run(agent, prompt, schema_path, workdir, files_dir, timeout_s, retries=1):
     for attempt in range(retries):
         if result["answer"] is not None or result["exit"] is None:
             break
+        _keep_attempt(files_dir, agent["name"], attempt + 1)
         result = _run_once(agent, prompt, schema_path, workdir, files_dir, timeout_s)
         result["attempts"] = attempt + 2
     return result
+
+
+def _keep_attempt(files_dir, name, n):
+    """Moves a failed attempt's files aside: codex.jsonl => codex.1.jsonl, so a retry can't
+    overwrite what went wrong."""
+    for ext in ("jsonl", "err", "out"):
+        path = Path(files_dir) / f"{name}.{ext}"
+        if path.exists():
+            path.replace(Path(files_dir) / f"{name}.{n}.{ext}")
 
 
 def _run_once(agent, prompt, schema_path, workdir, files_dir, timeout_s):
@@ -175,16 +185,18 @@ def parse_codex(text, out_file=None):
 
 
 def _json_block(text):
-    """Fallback: the last ```json block, or the whole text, as JSON. None if neither parses."""
+    """Fallback: the last ```json block, or the whole text if there is none, as JSON. Only that
+    one: an earlier block may be an example, so a broken last block is no answer (None).
+
+    _json_block('e.g. ```{"findings": []}``` ... ```{"findings": [broken``` ')  =>  None
+    """
     if not isinstance(text, str) or not text.strip():
         return None
-    blocks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.S)
-    for candidate in reversed(blocks or [text.strip()]):
-        try:
-            return json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-    return None
+    blocks = re.findall(r"```(?:json)?\s*(.*?)\s*```", text, re.S)
+    try:
+        return json.loads(blocks[-1] if blocks else text.strip())
+    except json.JSONDecodeError:
+        return None
 
 
 PARSERS = {"claude": parse_claude, "agy": parse_agy, "codex": parse_codex}

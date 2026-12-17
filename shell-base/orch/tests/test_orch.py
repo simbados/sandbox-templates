@@ -124,6 +124,19 @@ class Parsers(unittest.TestCase):
         self.assertEqual(ag._json_block(text), {"findings": []})
         self.assertIsNone(ag._json_block("no json"))
 
+    @spec("A9", "D2")
+    def test_broken_last_block_is_no_answer_not_the_example(self):
+        text = ('Example:\n```json\n{"findings": []}\n```\nMy answer:\n'
+                '```json\n{"findings": [{"severity": "blocking",, }]}\n```')
+        self.assertIsNone(ag._json_block(text))
+        result = json.dumps({"type": "result", "result": text})
+        with tempfile.TemporaryDirectory() as tmp:
+            agent = {"name": "x", "parser": "claude",
+                     "command": [sys.executable, "-c", f"print({result!r})"]}
+            r = ag.run(agent, "p", HERE.parent / "schemas" / "review.json", tmp, tmp, 30)
+            self.assertFalse(r["ok"])  # both attempts broken: the reviewer failed => incomplete
+            self.assertEqual(r["attempts"], 2)
+
     @spec("A6")
     def test_fill_does_not_rescan_values(self):
         self.assertEqual(ag.fill(["-p", "{prompt}", "x={schema_json}", "{unknown}"],
@@ -479,6 +492,7 @@ class EndToEnd(unittest.TestCase):
             cases = [(["--self", "nope", "-r", "one"], "unknown --self nope"),
                      (["-r", "ghost"], "not installed: ghost"),
                      (["--self", "one"], "no reviewers"),
+                     (["--self", "one", "-r", "one"], "no reviewers"),
                      (["-r", "nope"], "unknown agent(s): nope")]
             for args, message in cases:
                 p = self.run_orch(repo, table, "review", *args)
@@ -626,13 +640,15 @@ class Agents(unittest.TestCase):
         return {"name": "fake", "parser": "claude",
                 "command": [sys.executable, str(HERE / "fake_agent.py"), *args, "{prompt}"]}
 
-    @spec("A3")
+    @spec("A3", "A10")
     def test_no_answer_is_tried_once_more(self):
         with tempfile.TemporaryDirectory() as tmp:
             agent = self.fake("flaky", str(Path(tmp) / "counter"), json.dumps({"findings": []}))
             r = ag.run(agent, "p", self.schema, tmp, tmp, 30)
             self.assertTrue(r["ok"], r)
             self.assertEqual(r["attempts"], 2)
+            self.assertEqual((Path(tmp) / "fake.1.jsonl").read_text(), "")  # the failed attempt
+            self.assertIn('"result"', (Path(tmp) / "fake.jsonl").read_text())
 
     @spec("A3", "A4")
     def test_timeout_is_not_retried_and_kills_children(self):
@@ -710,14 +726,17 @@ class Review(unittest.TestCase):
                   "ghost": {"command": ["orch-test-no-such-program"]}}
         self.assertEqual(rv.pick_reviewers(agents, "others", "claude"), ["agy"])
         self.assertEqual(rv.pick_reviewers(agents, "agy, agy,claude", None), ["agy", "claude"])
+        self.assertEqual(rv.pick_reviewers(agents, "agy,claude", "claude"), ["agy"])
+        self.assertEqual(rv.pick_reviewers(agents, ["claude"], "claude"), [])
         with self.assertRaises(SystemExit):
             rv.pick_reviewers(agents, "agy,nope", None)
 
     @spec("R8")
     def test_previous_findings_go_into_the_prompt(self):
-        prev = {"groups": [{"id": "B1", "file": "a.py", "line": 3, "title": "bug"}]}
+        prev = {"groups": [{"id": "B1", "file": "a.py", "line": 3, "title": "bug",
+                            "findings": [{"detail": "only when\nx is empty " + "y" * 400}]}]}
         text = rv.review_prompt("abc", "", prev)
-        self.assertIn("- B1 a.py:3 bug", text)
+        self.assertIn("- B1 a.py:3 bug\n  only when x is empty " + "y" * 279 + "…", text)
         self.assertIn("last review round", text)
         self.assertNotIn("last review round", rv.review_prompt("abc", "", None))
 
@@ -737,6 +756,18 @@ class Review(unittest.TestCase):
             self.assertIn("worker died", text)
 
     @spec("D3")
+    def test_review_without_worker_pid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for rid, age, want in (("r-new", 0, 20), ("r-old", 86400, 1)):
+                rdir = rv.review_dir(Path(tmp), rid)
+                rdir.mkdir(parents=True)
+                rv.write_json(rdir / "state.json", {"id": rid, "status": "running",
+                                                    "created": time.time() - age})
+                code, text = rv.wait(Path(tmp), rid, 0.5)
+                self.assertEqual(code, want, text)
+            self.assertIn("never started", text)
+
+    @spec("D3")
     def test_zombie_worker_counts_as_dead(self):
         # A parent that never reaps its child: the child stays a zombie, and this test process
         # is not its parent (like orch wait and a worker started by an earlier orch review).
@@ -753,6 +784,7 @@ class Review(unittest.TestCase):
         finally:
             parent.kill()
             parent.wait()
+            parent.stdout.close()
 
     @spec("D4")
     def test_worker_that_cannot_start_is_an_error(self):

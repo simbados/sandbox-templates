@@ -50,6 +50,11 @@ Run all: `python3 -m unittest discover -s shell-base/orch/tests`
   `{prompt}` and a known parser.
 - **A8** A reviewer does not inherit `CLAUDECODE`, so claude can review
   when claude is the driver.
+- **A9** Without structured output, only the last JSON block (or the
+  whole text) is the answer. An earlier block may be an example, so a
+  broken last block is no answer, never the example.
+- **A10** A retried attempt's files are kept as `<agent>.1.jsonl`,
+  `.1.err`, `.1.out`.
 
 ## Safety
 
@@ -86,13 +91,14 @@ Run all: `python3 -m unittest discover -s shell-base/orch/tests`
   `test`. If either fails or runs past `test_timeout`, the reviewers are
   skipped. `--no-tests` skips them.
 - **R5** Reviewers run in parallel.
-- **R6** `others` means every installed agent except `--self`. Names are
-  not repeated. orch refuses an unknown name or `--self`, an agent that
+- **R6** `others` means every installed agent except `--self`, and
+  `--self` is removed from a named list too. Names are not repeated. orch refuses an unknown name or `--self`, an agent that
   is not installed, and an empty list of reviewers.
 - **R7** The merger runs only with 2+ reviewers that succeeded and
   2 to 100 findings. If it fails or changes its copy, the findings stay
   ungrouped, a note says why, and the verdict is still computed.
-- **R8** With `--prev`, reviewers get the previous findings to check.
+- **R8** With `--prev`, reviewers get the previous findings to check:
+  ID, place, title and the first 300 characters of the detail.
 - **R9** Called from a worktree, orch reviews that worktree's work, but
   keeps `.orch/` in the main checkout and matches `[project."<path>"]`
   against the main checkout's path.
@@ -104,7 +110,8 @@ Run all: `python3 -m unittest discover -s shell-base/orch/tests`
 - **D2** Exit codes: 0 approved, 10 changes, 11 needs_decision,
   12 incomplete, 1 error or unknown review.
 - **D3** A worker that died, also one left as a zombie, is reported as
-  an error; `orch wait` never waits for it forever.
+  an error; so is a review with no `worker.pid` after 30 seconds (its
+  start was interrupted). `orch wait` never waits forever.
 - **D4** A worker that can't start leaves the review in an error state.
 - **D5** The summary is short: one verdict line, who reviewed, one line
   per group plus its first finding's detail cut at 280 characters, and

@@ -19,6 +19,7 @@ ORCH_DIR = ag.ORCH_DIR
 DEFAULTS = {"reviewers": "others", "merger": "", "test": "", "setup": "", "timeout": "15m",
             "test_timeout": "20m"}
 MAX_MERGE = 100  # more findings than this are not sent to the merger (all still count)
+START_GRACE = 30  # seconds a new review may have no worker.pid yet (start was interrupted)
 
 
 # ---- config and paths ---------------------------------------------------------------------------
@@ -81,7 +82,10 @@ def new_id():
 def pick_reviewers(all_agents, requested, self_agent):
     """ "others" = every installed agent except the driver; or an explicit "agy,codex".
 
-    pick_reviewers(agents, "others", "claude")  =>  ["agy", "codex"]
+    The driver is never one of them, also when a list names it.
+
+    pick_reviewers(agents, "others", "claude")     =>  ["agy", "codex"]
+    pick_reviewers(agents, "agy,codex", "codex")   =>  ["agy"]
     """
     if requested in (None, "", "others"):
         return [a for a in ag.installed(all_agents) if a != self_agent]
@@ -90,7 +94,7 @@ def pick_reviewers(all_agents, requested, self_agent):
     unknown = [n for n in names if n not in all_agents]
     if unknown:
         raise SystemExit(f"orch: unknown agent(s): {', '.join(unknown)} (see agents.toml)")
-    return names
+    return [n for n in names if n != self_agent]
 
 
 # ---- state --------------------------------------------------------------------------------------
@@ -330,7 +334,12 @@ def review_prompt(base, context, previous):
     ctx = f"What the author says the change is for:\n{context.strip()}\n" if context.strip() else ""
     prev = ""
     if previous:
-        lines = [f"- {g['id']} {g['file']}:{g['line']} {g['title']}" for g in previous.get("groups", [])]
+        lines = []
+        for g in previous.get("groups", []):
+            lines.append(f"- {g['id']} {g['file']}:{g['line']} {g['title']}")
+            detail = one_line(g["findings"][0].get("detail", ""), 300) if g.get("findings") else ""
+            if detail:
+                lines.append(f"  {detail}")  # the title alone may miss when the bug happens
         if lines:
             prev = ("Findings from the last review round. Check whether each is fixed; report again "
                     "only those that are not, plus anything new:\n" + "\n".join(lines) + "\n")
@@ -411,6 +420,10 @@ def wait(main, review_id, timeout_s):
         if state["status"] == "error":
             return 1, summary(main, review_id)
         pid = _pid(rdir)
+        if pid is None and time.time() - state.get("created", 0) > START_GRACE:
+            if read_state(rdir)["status"] == "running":
+                update_state(rdir, status="error", error="the worker never started (no worker.pid)")
+            continue
         if pid and not _alive(pid):
             # It may have just finished: it writes state.json before it exits, so look again.
             if read_state(rdir)["status"] == "running":
