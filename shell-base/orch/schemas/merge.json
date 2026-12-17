@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["groups"],
+  "properties": {
+    "groups": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["members", "title", "dismiss"],
+        "properties": {
+          "members": {"type": "array", "items": {"type": "string"}},
+          "title": {"type": "string"},
+          "dismiss": {"type": "string"}
+        }
+      }
+    }
+  }
+}

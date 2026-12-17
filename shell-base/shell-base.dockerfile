@@ -262,6 +262,16 @@ COPY skills /usr/share/shell-base/skills
 RUN mkdir -p /home/agent/.gemini/config && \
     ln -sfn /usr/share/shell-base/skills /home/agent/.gemini/config/skills
 
+# orch (shell-base/orch/, Python standard library only): the agent you work with asks the other
+# agents for a read-only review; the cross-review skill drives it. Root-owned like the skills, so
+# the tool that judges an agent's work isn't writable without sudo. Last, since it changes most.
+# chmod: COPY keeps the files' modes from the build context, and a file that is 600 there would be
+# unreadable for the agent user.
+COPY orch /usr/share/shell-base/orch
+RUN chmod -R u=rwX,go=rX /usr/share/shell-base/orch && \
+    chmod 0755 /usr/share/shell-base/orch/orch && \
+    ln -sfn /usr/share/shell-base/orch/orch /home/agent/.local/bin/orch
+
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the
 # workload with the image's ENTRYPOINT plus any arguments after `--`. sbx/shell's own entrypoint
 # is `bash -c 'exec "$@"' bash`, which expects a whole command, but sbx-up passes bash options

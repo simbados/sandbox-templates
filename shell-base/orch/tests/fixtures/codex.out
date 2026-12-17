@@ -1,0 +1,1 @@
+{"findings":[{"title":"percent() multiplies by 10","severity":"blocking","file":"calc.py","line":7,"detail":"Should be * 100."}]}

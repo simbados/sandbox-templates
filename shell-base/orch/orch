@@ -1,0 +1,19 @@
+#!/usr/bin/env python3
+"""orch: the driver agent asks the other agents for a review. Python standard library only.
+
+  orch review --self claude     start a review (other agents review, read-only)
+  orch wait <id>                wait for the result
+See `orch -h`.
+"""
+
+import os
+import sys
+
+sys.dont_write_bytecode = True  # no __pycache__ in the image or in snapshots
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from orch_lib.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())
