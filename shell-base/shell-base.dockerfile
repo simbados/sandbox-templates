@@ -154,8 +154,8 @@ COPY --chown=agent:agent keys/mise-release.asc /tmp/mise-release.asc
 RUN set -eu; \
     MISE_VERSION=2026.12.7; \
     case "$(uname -m)" in \
-        x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef ;; \
-        aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=1ce80ad2b79f13e322c33ae25ecb221b1951fc25c85d5c52a19d05d5d6772395 ;; \
+        x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d ;; \
+        aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=c62afb6a98df20fb9c874c69df6deea0e22390a47e3f5360c1a8977741307740 ;; \
         *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
     MISE_ASSET="mise-v${MISE_VERSION}-${MISE_PLATFORM}"; \
