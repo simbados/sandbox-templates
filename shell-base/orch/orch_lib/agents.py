@@ -86,7 +86,7 @@ def _run_once(agent, prompt, schema_path, workdir, files_dir, timeout_s):
     except subprocess.TimeoutExpired:
         return {"ok": False, "answer": None, "session": None, "exit": None,
                 "error": f"timed out after {timeout_s}s"}
-    except OSError as e:
+    except (OSError, ValueError) as e:  # ValueError: a NUL byte in an argument
         return {"ok": False, "answer": None, "session": None, "exit": None, "error": str(e)}
     answer, session = PARSERS[agent.get("parser", name)](log.read_text(errors="replace"), out_file)
     if not isinstance(answer, dict):  # valid JSON but not an object ([] or "error")

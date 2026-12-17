@@ -130,10 +130,15 @@ def start(cwd, reviewers, self_agent=None, base=None, context="", prev=None, tes
         raise SystemExit("orch: nothing to review (no changes against the base); use --base")
     previous = None
     if prev:
-        prev_file = review_dir(main, prev) / "findings.json"
-        if not prev_file.exists():
+        prev_dir = review_dir(main, prev)
+        try:
+            prev_state = read_state(prev_dir)
+            finished = isinstance(prev_state, dict) and prev_state.get("status") == "done"
+        except (OSError, ValueError):
+            finished = False
+        if not finished or not (prev_dir / "findings.json").exists():
             raise SystemExit(f"orch: no finished review {prev} for --prev")
-        previous = json.loads(prev_file.read_text())
+        previous = json.loads((prev_dir / "findings.json").read_text())
     review_id = new_id()
     rdir = review_dir(main, review_id)
     rdir.mkdir(parents=True)
@@ -297,16 +302,20 @@ def clean_findings(findings):
     if not isinstance(findings, list):
         return None
     out = []
+
+    def text(value):
+        return str(value or "").replace("\x00", "").strip()  # NUL can't go into a prompt argument
+
     for f in findings:
         if not isinstance(f, dict) or f.get("severity") not in ("blocking", "nit"):
             return None
-        title = str(f.get("title") or "").strip() or str(f.get("detail") or "").strip()[:80]
+        title = text(f.get("title")) or text(f.get("detail"))[:80]
         out.append({
             "title": title or "(no title)",
             "severity": f["severity"],
-            "file": str(f.get("file") or ""),
+            "file": text(f.get("file")),
             "line": f.get("line") if isinstance(f.get("line"), int) else 0,
-            "detail": str(f.get("detail") or "").strip(),
+            "detail": text(f.get("detail")),
         })
     return out
 
@@ -344,6 +353,15 @@ def finish(rdir, state, results, tests_ok, groups, note=""):
 
 # ---- output -------------------------------------------------------------------------------------
 
+def one_line(value, limit):
+    """Whitespace and newlines folded to single spaces, cut at limit characters.
+
+    one_line("a\n  b", 280)  =>  "a b"
+    """
+    text = " ".join(str(value).split())
+    return text[:limit] + "…" if len(text) > limit else text
+
+
 def summary(main, review_id, detail_chars=280):
     """The short text the driver reads."""
     rdir = review_dir(main, review_id)
@@ -365,13 +383,13 @@ def summary(main, review_id, detail_chars=280):
             sev = ", ".join(f"{f['agent']}: {f['severity']}" for f in g["findings"])
             flags.append(f"DISPUTED ({sev})")
         if g["dismiss"]:
-            flags.append(f"merger suggests dismissing: {g['dismiss']}")
-        where = f"{g['file']}:{g['line']}" if g["file"] else "-"
-        lines.append(f"{g['id']} [{', '.join(g['agents'])}] {where} {g['title']}"
+            flags.append(f"merger suggests dismissing: {one_line(g['dismiss'], 160)}")
+        where = one_line(f"{g['file']}:{g['line']}", 160) if g["file"] else "-"
+        lines.append(f"{g['id']} [{', '.join(g['agents'])}] {where} {one_line(g['title'], 160)}"
                      + (f"  << {'; '.join(flags)}" if flags else ""))
-        detail = g["findings"][0]["detail"]
+        detail = one_line(g["findings"][0]["detail"], detail_chars)
         if detail:
-            lines.append("   " + (detail[:detail_chars] + "…" if len(detail) > detail_chars else detail))
+            lines.append("   " + detail)
     lines.append(f"details: {rdir / 'findings.json'}")
     return "\n".join(lines)
 
@@ -394,15 +412,16 @@ def wait(main, review_id, timeout_s):
             return 1, summary(main, review_id)
         pid = _pid(rdir)
         if pid and not _alive(pid):
-            time.sleep(1)  # it may have just finished: look again before calling it dead
+            # It may have just finished: it writes state.json before it exits, so look again.
             if read_state(rdir)["status"] == "running":
                 update_state(rdir, status="error", error="worker died; see worker.log")
             continue
-        if time.time() >= deadline:
+        left = deadline - time.time()
+        if left <= 0:
             elapsed = int(time.time() - state["created"])
             return EXIT_RUNNING, (f"review {review_id}: still running ({elapsed}s). "
                                   f"Run again: orch wait {review_id}")
-        time.sleep(2)
+        time.sleep(min(2, left))  # never past the deadline
 
 
 def _pid(rdir):
@@ -413,12 +432,19 @@ def _pid(rdir):
 
 
 def _alive(pid):
+    """Running and not a zombie. A dead worker can stay a zombie when nobody reaps it (a
+    container whose PID 1 does not), and os.kill(pid, 0) still succeeds for a zombie."""
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
+    try:
+        if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+            return False
+    except (OSError, IndexError):
+        pass  # no /proc (macOS): fall back to waitpid below
     # A finished child of this process stays as a zombie until reaped; treat it as gone.
     try:
         return os.waitpid(pid, os.WNOHANG) == (0, 0)

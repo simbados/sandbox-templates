@@ -124,6 +124,8 @@ def cmd_clean(argv):
             s = json.loads(state_file.read_text())
         except (OSError, json.JSONDecodeError):
             continue
+        if not isinstance(s, dict):
+            continue
         # Only reviews orch made: a plain directory named like its ID, whose snapshot ref exists
         # (a repo can ship files under .orch/, but not refs).
         ref = gitops.git("rev-parse", "-q", "--verify", f"refs/orch/{rdir.name}", cwd=main_dir,

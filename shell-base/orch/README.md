@@ -95,5 +95,11 @@ kept as `refs/orch/<id>` until `orch clean`, which only removes reviews that hav
 python3 -m unittest discover -s shell-base/orch/tests
 ```
 
-The end-to-end tests run real orch reviews in throwaway repos with fake agents
-(`tests/fake_agent.py`); `orch doctor` covers the real ones.
+[`SPEC.md`](SPEC.md) lists what orch promises, as numbered rules. Every test names the rules it
+checks (`@spec("V1")`), and `tests/test_spec.py` fails if a rule has no test.
+
+- `test_orch.py`: unit tests, and real orch reviews in throwaway repos with fake agents
+  (`tests/fake_agent.py`).
+- `test_props.py`: 2000 random reviews, broken merger output included; the verdict rules must
+  hold for each. A failure prints its seed: replay with `ORCH_SEED=<seed>`.
+- `orch doctor` covers the real agents.
