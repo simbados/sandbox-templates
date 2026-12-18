@@ -30,14 +30,16 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 FAILED=0
 
 # Prints every pinned image reference as `<file>:<line>\t<ref>`, from FROM lines in Dockerfiles
-# and from agents/*.ref (comment and `launch:` lines skipped).
+# (FROM scratch skipped) and from agents/*.ref (comment and `launch:` lines skipped).
 #   list_pins .  =>  ./shell-base/shell-base.dockerfile:4	sbx/shell:1.1.0@sha256:c787...
 list_pins() {
   local file
   while IFS= read -r file; do
+    # FROM scratch is an empty base, not an image: nothing is pulled, so nothing to verify.
     awk -v f="$file" 'toupper($1) == "FROM" {
       ref = $2
       if (ref ~ /^--platform=/) ref = $3
+      if (tolower(ref) == "scratch") next
       printf "%s:%d\t%s\n", f, NR, ref
     }' "$file"
   done < <(find "$1" \( -name .git -o -name .worktrees \) -prune -o -type f \

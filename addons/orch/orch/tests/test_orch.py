@@ -1,4 +1,4 @@
-"""Tests for orch. Run: python3 -m unittest discover -s shell-base/orch/tests"""
+"""Tests for orch. Run: python3 -m unittest discover -s addons/orch/orch/tests"""
 
 import json
 import os

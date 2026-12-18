@@ -4,7 +4,7 @@ What orch promises. Every rule has at least one test that names it
 (`@spec("V1")` in `tests/`), and `tests/test_spec.py` fails if a rule has
 no test or a test names a rule that is not here.
 
-Run all: `python3 -m unittest discover -s shell-base/orch/tests`
+Run all: `python3 -m unittest discover -s addons/orch/orch/tests`
 
 ## Verdict
 
