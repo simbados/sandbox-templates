@@ -1,0 +1,8 @@
+# Docker's vibe-mixin (Mistral Vibe), pinned by digest; Renovate keeps it current. The sbx proxy
+# injects the Mistral API key (real key stays on the host); Vibe's state lives in the ~/.vibe
+# volume. The mixin's `agent` argument picks Vibe's start mode (default auto-approve).
+# launch: what `sbx-up vibe` runs in the sandbox (bash -lc '<launch>').
+# all: no keeps it out of `sbx-up all` for now; only `sbx-up vibe` starts it.
+sbx/vibe-mixin:2.25.5@sha256:9ae7421d120d0e621d6f15cfcf5c185cf553b5aec3d811ee83564912280ff992
+launch: vibe-start
+all: no

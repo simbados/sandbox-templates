@@ -9,6 +9,7 @@ sbx-up shell     # shell-base + this project's mixins, opens bash
 sbx-up claude    # ... + Docker's claude-mixin, starts Claude Code
 sbx-up antigravity  # ... + Docker's antigravity-mixin, starts agy (Google Antigravity)
 sbx-up codex     # ... + Docker's codex-mixin, starts codex (OpenAI Codex)
+sbx-up vibe      # ... + Docker's vibe-mixin, starts vibe (Mistral Vibe)
 sbx-up all       # ... + every agent, opens bash with claude, agy and codex installed
 ```
 

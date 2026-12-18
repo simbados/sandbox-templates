@@ -30,7 +30,7 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 FAILED=0
 
 # Prints every pinned image reference as `<file>:<line>\t<ref>`, from FROM lines in Dockerfiles
-# and from agents/*.ref (comment and `launch:` lines skipped).
+# and from agents/*.ref (comments and `key: value` lines such as `launch:` and `all:` skipped).
 #   list_pins .  =>  ./shell-base/shell-base.dockerfile:4	sbx/shell:1.1.0@sha256:c787...
 list_pins() {
   local file
@@ -44,7 +44,7 @@ list_pins() {
              \( -name '*.dockerfile' -o -name 'Dockerfile*' \) -print | sort)
   for file in "$1"/agents/*.ref; do
     [ -f "$file" ] || continue
-    awk -v f="$file" '/^[[:space:]]*(#|$)/ || /^launch:/ { next } { printf "%s:%d\t%s\n", f, NR, $1 }' "$file"
+    awk -v f="$file" '/^[[:space:]]*(#|$)/ || /^[a-z_]+:([[:space:]]|$)/ { next } { printf "%s:%d\t%s\n", f, NR, $1 }' "$file"
   done
 }
 

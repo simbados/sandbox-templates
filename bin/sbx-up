@@ -7,7 +7,7 @@
 #   sbx-up [-n] [-r] [-y] shell   [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/ mixins, opens bash
 #   sbx-up [-n] [-r] [-y] AGENT   [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
 #                                            the agent: claude (Claude Code), antigravity (agy),
-#                                            codex (OpenAI Codex)
+#                                            codex (OpenAI Codex), vibe (Mistral Vibe)
 #   sbx-up [-n] [-r] [-y] all [AGENT] [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash
 #                                            with all of them installed (sandbox <project>-all), or
 #                                            starts AGENT in it (`sbx-up all claude`)
@@ -112,6 +112,7 @@
 # empty ~/.cache/sbx-up/sealed-claude, with --rm so sbx removes it once Claude Code exits.
 # `sbx-up all` runs shop-all with one --kit per agent (agents/antigravity.ref, agents/claude.ref,
 # agents/codex.ref) and `-- -l`: a bash in which `claude`, `agy` and `codex` are all installed.
+# An agent whose .ref has an `all: no` line (agents/vibe.ref) is left out of `all`.
 set -eo pipefail
 
 usage() {
@@ -567,6 +568,11 @@ agent_ref() {
 agent_launch() {
   sed -n 's/^launch:[[:space:]]*//p' "$REPO/agents/$1.ref" | head -n 1
 }
+# True unless the agent's .ref opts out of `sbx-up all` with an `all: no` line.
+#   agent_in_all claude  =>  0      agent_in_all vibe  =>  1
+agent_in_all() {
+  ! grep -q '^all:[[:space:]]*no[[:space:]]*$' "$REPO/agents/$1.ref"
+}
 
 # True for the flavors sbx-up starts: shell, all and every agent.
 is_flavor() {
@@ -666,6 +672,10 @@ if [ "$FLAVOR" = all ] && [ $# -gt 0 ] && [ "$1" != shell ] && [ "$1" != all ] &
     echo "sbx-up: $1 is an agent and a directory here: \`all $1 .\` starts the agent, \`all ./$1\` mounts the directory" >&2
     exit 2
   fi
+  if ! agent_in_all "$1"; then
+    echo "sbx-up: $1 is not part of all (all: no in agents/$1.ref); start it with sbx-up $1" >&2
+    exit 2
+  fi
   ALL_AGENT="$1"
   shift
 fi
@@ -706,8 +716,10 @@ LAUNCH_AGENT=""
 case "$FLAVOR" in
   shell) ;;
   all)
-    # Every agent's mixin, in agents/ order.
-    while IFS= read -r agent; do add_agent_kit "$agent"; done < <(agent_names)
+    # Every agent's mixin, in agents/ order, except those with `all: no`.
+    while IFS= read -r agent; do
+      if agent_in_all "$agent"; then add_agent_kit "$agent"; fi
+    done < <(agent_names)
     LAUNCH_AGENT="$ALL_AGENT"
     ;;
   *)
