@@ -873,14 +873,17 @@ fi
 [ -n "$SEALED" ] || set_lock uchg "$PROJECT"
 
 # Record the add-ons this sandbox is created with, for the reuse warning and rebuild-open. Written
-# to RECORD.new before the removal below, so a state directory that can't be written stops sbx-up
+# to .NAME.new (no sandbox name starts with a dot, so it is never another sandbox's record) before
+# the removal below, so a state directory that can't be written stops sbx-up
 # while the old sandbox still exists, and moved in place only once the removal has worked, so a
 # failed removal leaves the old sandbox's record as it was. Not with -n, which changes nothing.
 RECORD=""
+RECORD_NEW=""
 if [ -z "$REUSE" ] && [ -z "$DRY_RUN" ]; then
   RECORD="$(addons_record "$NAME")"
+  RECORD_NEW="$(dirname "$RECORD")/.$NAME.new"
   mkdir -p "$(dirname "$RECORD")"
-  if [ ${#RECORD_LINES[@]} -gt 0 ]; then printf '%s\n' "${RECORD_LINES[@]}"; fi >"$RECORD.new"
+  if [ ${#RECORD_LINES[@]} -gt 0 ]; then printf '%s\n' "${RECORD_LINES[@]}"; fi >"$RECORD_NEW"
 fi
 
 # Remove the sandbox being replaced before touching its workspace: if removal fails, set -e stops
@@ -889,7 +892,7 @@ if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
   echo "sbx-up: removing existing sandbox $NAME" >&2
   run sbx rm -f "$NAME"
 fi
-[ -z "$RECORD" ] || mv -f "$RECORD.new" "$RECORD"
+[ -z "$RECORD" ] || mv -f "$RECORD_NEW" "$RECORD"
 
 # A fresh sealed start empties its workspace (a kept one being reused or rebuilt with -r -k keeps
 # it, and only gets it back if it went missing).
