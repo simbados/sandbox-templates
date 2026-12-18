@@ -596,18 +596,22 @@ addon_names() {
 }
 
 # Prints the add-ons ~/.config/sbx-up/addons lists for a project, one per line: the lines whose
-# first field is the project's path (~ allowed) or *. Blank lines and # comments are skipped.
+# first field is the project's path (~ allowed) or *. Blank lines and # comments are skipped. The
+# path ends at the first space or tab, so a project path with spaces can't be listed (use *).
 #   "~/projects/shop  orch" and "* other"  =>  configured_addons /Users/me/projects/shop  =>  orch
 #                                                                                           other
 configured_addons() {
-  local file="${XDG_CONFIG_HOME:-$HOME/.config}/sbx-up/addons" where names path
+  local file="${XDG_CONFIG_HOME:-$HOME/.config}/sbx-up/addons" where names path resolved
   [ -f "$file" ] || return 0
   while read -r where names || [ -n "$where" ]; do  # also a last line without a newline
     case "$where" in ""|"#"*) continue ;; esac
     path="$where"
     case "$path" in "~") path="$HOME" ;; "~/"*) path="$HOME/${path#"~/"}" ;; esac
     # Resolved like PROJECT (cd -P), so a symlinked ~/projects or /tmp still matches.
-    [ "$where" = "*" ] || [ ! -d "$path" ] || path="$(cd -P "$path" && pwd)"
+    # A directory that can't be entered stays unresolved instead of stopping sbx-up (set -e).
+    if [ "$where" != "*" ] && [ -d "$path" ] && resolved="$(cd -P "$path" 2>/dev/null && pwd)"; then
+      path="$resolved"
+    fi
     path="${path%/}"
     if [ "$where" = "*" ] || [ "$path" = "$1" ]; then
       tr ' ,\t' '\n\n\n' <<<"$names" | sed '/^$/d; /^#/,$d'
@@ -615,19 +619,22 @@ configured_addons() {
   done <"$file"
 }
 
-# Where sbx-up records the add-ons a sandbox was created with (one per line).
+# Where sbx-up records the add-ons a sandbox was created with, one per line: `NAME` when it was
+# asked for with +NAME, `NAME config` when it came from ~/.config/sbx-up/addons.
 addons_record() {
   printf '%s/sbx-up/addons/%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1"
 }
 
-# " +a +b" for the add-ons a sandbox was created with, for the command that rebuilds or reopens it.
-#   recorded_addons shop-all  (record: orch)  =>  ' +orch'
+# " +a +b" for the add-ons a sandbox was asked for with +NAME, for the command that rebuilds or
+# reopens it. Add-ons from the config are left out: sbx-up reads the config again then, so one
+# removed from it stays removed.
+#   recorded_addons shop-all  (record: "orch" and "other config")  =>  ' +orch'
 recorded_addons() {
-  local file a
+  local file a src
   file="$(addons_record "$1")"
   [ -f "$file" ] || return 0
-  while IFS= read -r a || [ -n "$a" ]; do  # also a last line without a newline
-    [ -n "$a" ] && printf ' +%q' "$a"  # %q: the result goes through eval and into a terminal
+  while read -r a src || [ -n "$a" ]; do  # also a last line without a newline
+    [ -n "$a" ] && [ -z "$src" ] && printf ' +%q' "$a"  # %q: the result goes through eval and into a terminal
   done <"$file"
   return 0
 }
@@ -808,6 +815,7 @@ fi
 while IFS= read -r a; do CONFIG_ADDONS+=("$a"); done < <(
   if [ -n "$SEALED" ]; then configured_addons "*"; else configured_addons "$PROJECT"; fi)
 WANT_ADDONS=()
+RECORD_LINES=()
 for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; do
   case "$a" in
     ""|*/*|.*|*" "*) echo "sbx-up: not an add-on name: +$a" >&2; exit 2 ;;
@@ -819,6 +827,10 @@ for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; 
   fi
   WANT_ADDONS+=("$a")
   KITS+=(--kit "$REPO/addons/$a")
+  case " ${ADDONS[*]+${ADDONS[*]}} " in
+    *" $a "*) RECORD_LINES+=("$a") ;;
+    *) RECORD_LINES+=("$a config") ;;
+  esac
 done
 
 if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
@@ -848,7 +860,7 @@ if [ -n "$EXISTS" ] && [ -z "$REBUILD" ] && { [ -z "$SEALED" ] || [ -n "$SEALED_
   REUSE=1
   # A reused sandbox keeps its kits: say so when it lacks an add-on asked for.
   for a in ${WANT_ADDONS[@]+"${WANT_ADDONS[@]}"}; do
-    if ! grep -qxF "$a" "$(addons_record "$NAME")" 2>/dev/null; then
+    if ! awk -v a="$a" '$1 == a { found = 1 } END { exit !found }' "$(addons_record "$NAME")" 2>/dev/null; then
       echo "sbx-up: $NAME was created without +$a; sbx-up -r ... to add it" >&2
     fi
   done
@@ -860,13 +872,15 @@ fi
 # sandboxes mount an empty directory, so there is nothing to lock.
 [ -n "$SEALED" ] || set_lock uchg "$PROJECT"
 
-# Record the add-ons this sandbox is created with, for the reuse warning and rebuild-open. Before
-# the removal below, so a state directory that can't be written stops sbx-up while the old
-# sandbox still exists. Not with -n, which changes nothing.
+# Record the add-ons this sandbox is created with, for the reuse warning and rebuild-open. Written
+# to RECORD.new before the removal below, so a state directory that can't be written stops sbx-up
+# while the old sandbox still exists, and moved in place only once the removal has worked, so a
+# failed removal leaves the old sandbox's record as it was. Not with -n, which changes nothing.
+RECORD=""
 if [ -z "$REUSE" ] && [ -z "$DRY_RUN" ]; then
   RECORD="$(addons_record "$NAME")"
   mkdir -p "$(dirname "$RECORD")"
-  if [ ${#WANT_ADDONS[@]} -gt 0 ]; then printf '%s\n' "${WANT_ADDONS[@]}"; fi >"$RECORD"
+  if [ ${#RECORD_LINES[@]} -gt 0 ]; then printf '%s\n' "${RECORD_LINES[@]}"; fi >"$RECORD.new"
 fi
 
 # Remove the sandbox being replaced before touching its workspace: if removal fails, set -e stops
@@ -875,6 +889,7 @@ if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
   echo "sbx-up: removing existing sandbox $NAME" >&2
   run sbx rm -f "$NAME"
 fi
+[ -z "$RECORD" ] || mv -f "$RECORD.new" "$RECORD"
 
 # A fresh sealed start empties its workspace (a kept one being reused or rebuilt with -r -k keeps
 # it, and only gets it back if it went missing).

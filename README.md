@@ -220,9 +220,11 @@ project in `~/.config/sbx-up/addons` on the host, one line per project, `*` for 
 ~/projects/shop   orch
 ```
 
+The path ends at the first space, so a project path with spaces needs a `*` line.
+
 A sandbox keeps the kits it was created with, so adding orch to an existing one needs `-r`
-(sbx-up warns when you ask for it without). `rebuild-open` and `reopen` keep each sandbox's
-add-ons.
+(sbx-up warns when you ask for it without). `rebuild-open` and `reopen` keep the add-ons given
+as `+ADDON` and read the config again for the rest, so one removed from the config stays gone.
 
 In such an `all` sandbox, the agent you work with can ask the other two for a review: type
 `/cross-review` (one round) or `/cross-review 3` (up to three rounds, unattended) in claude, agy or
