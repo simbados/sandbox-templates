@@ -10,7 +10,7 @@ description: >
 # Cross-Model Review (orch)
 
 `orch` runs the review; you are the driver. Check `command -v orch`; if it is missing, tell the
-user the sandbox needs a rebuild from current sandbox-templates (`sbx-up -r all`) and stop.
+user that orch is an add-on: rebuild the sandbox with it (`sbx-up -r all +orch` on the host) and stop.
 
 ## Arguments
 

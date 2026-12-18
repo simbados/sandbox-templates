@@ -4,14 +4,15 @@
 # Run on the host (where sbx is), from a project directory. Put this repo's bin/ on PATH, or
 # symlink this file into a directory on PATH; it finds the repo through its own location.
 #
-#   sbx-up [-n] [-r] [-y] shell   [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/ mixins, opens bash
-#   sbx-up [-n] [-r] [-y] AGENT   [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
+#   sbx-up [-n] [-r] [-y] shell   [+ADDON...] [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/
+#                                            mixins, opens bash
+#   sbx-up [-n] [-r] [-y] AGENT   [+ADDON...] [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
 #                                            the agent: claude (Claude Code), antigravity (agy),
 #                                            codex (OpenAI Codex)
-#   sbx-up [-n] [-r] [-y] all [AGENT] [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash
+#   sbx-up [-n] [-r] [-y] all [AGENT] [+ADDON...] [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash
 #                                            with all of them installed (sandbox <project>-all), or
 #                                            starts AGENT in it (`sbx-up all claude`)
-#   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT [-- ARGS...]
+#   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT [+ADDON...] [-- ARGS...]
 #                                            throwaway sandbox sealed-<flavor>, or
 #                                            sealed-<flavor>-NAME with -c: an empty workspace, no
 #                                            project mixins; sbx removes the sandbox when the
@@ -25,6 +26,9 @@
 #                                            CMD (`reopen -- brew upgrade sbx`), reattach each
 #                                            terminal to its sandbox as it was (see below)
 #
+#   ADDON  an optional mixin from this repo's addons/ (addons/ADDON/ADDON.yaml), e.g. +orch for
+#          cross-agent reviews. Added only when asked for: here, or for a project in
+#          ~/.config/sbx-up/addons (see "Add-ons" below)
 #   PATH   project directory, mounted as the workspace (default: current directory); for kit and
 #          unlock, the project to act on. For kit, the
 #          project to copy the template into
@@ -70,6 +74,17 @@
 # The agent skills in shell-base/skills/ ship inside shell-base (agent-skill@1), so they change
 # with a rebuild (-r), like the rest of the kit.
 #
+# Add-ons: addons/<name>/ holds a mixin (<name>.yaml, often with <name>.dockerfile) that most
+# sandboxes don't need, so shell-base stays small; addons/orch/ is orch and the cross-review skill.
+# `+orch` adds it to one start. To add it to every start of a project, list it in
+# ${XDG_CONFIG_HOME:-~/.config}/sbx-up/addons, one line per project (* for every project), on the
+# host, so a project can't pick what gets installed into its own sandbox:
+#   ~/projects/shop   orch
+#   *                 orch
+# A sandbox keeps the kits it was created with: sbx-up records its add-ons in
+# ${XDG_STATE_HOME:-~/.local/state}/sbx-up/addons/<sandbox>, warns when you ask a reused one
+# for an add-on it doesn't have (add it with -r), and rebuild-open and reopen pass them on.
+#
 # shell, all and the agents reuse an existing sandbox of the same name (`sbx run --name`, which restarts it
 # if stopped) and only create one when none exists. sbx keeps the kits a sandbox was created
 # with, so after changes to shell-base, agents/*.ref or .sbx-kits/ run with -r: that removes
@@ -112,6 +127,7 @@
 # empty ~/.cache/sbx-up/sealed-claude, with --rm so sbx removes it once Claude Code exits.
 # `sbx-up all` runs shop-all with one --kit per agent (agents/antigravity.ref, agents/claude.ref,
 # agents/codex.ref) and `-- -l`: a bash in which `claude`, `agy` and `codex` are all installed.
+# `sbx-up all +orch` adds `--kit /path/to/sandbox-templates/addons/orch` after the agents.
 set -eo pipefail
 
 usage() {
@@ -276,7 +292,7 @@ add_terminal() {
       rest="${name#sealed-}"
       flavor="${rest%%-*}"
       [ "$rest" = "$flavor" ] && rest="" || rest="${rest#*-}"
-      cmd="sealed -k${rest:+ -c $(printf '%q' "$rest")} $flavor$(all_agent "$flavor" "$args")"
+      cmd="sealed -k${rest:+ -c $(printf '%q' "$rest")} $flavor$(all_agent "$flavor" "$args")$(recorded_addons "$name")"
       if [ "$cwd" != "${XDG_CACHE_HOME:-$HOME/.cache}/sbx-up/$name" ]; then
         echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not its sealed workspace" >&2
         return 0
@@ -284,7 +300,7 @@ add_terminal() {
       ;;
     *)
       flavor="${name##*-}"
-      cmd="$flavor$(all_agent "$flavor" "$args") $(printf '%q' "$cwd")"
+      cmd="$flavor$(all_agent "$flavor" "$args")$(recorded_addons "$name") $(printf '%q' "$cwd")"
       if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
         echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
         return 0
@@ -568,6 +584,54 @@ agent_launch() {
   sed -n 's/^launch:[[:space:]]*//p' "$REPO/agents/$1.ref" | head -n 1
 }
 
+# Add-ons are the addons/<name>/ directories that hold <name>.yaml.
+#   addon_names  =>  orch
+addon_names() {
+  local d
+  for d in "$REPO"/addons/*/; do
+    d="${d%/}"
+    [ -f "$d/${d##*/}.yaml" ] && printf '%s\n' "${d##*/}"
+  done
+  return 0
+}
+
+# Prints the add-ons ~/.config/sbx-up/addons lists for a project, one per line: the lines whose
+# first field is the project's path (~ allowed) or *. Blank lines and # comments are skipped.
+#   "~/projects/shop  orch" and "* other"  =>  configured_addons /Users/me/projects/shop  =>  orch
+#                                                                                           other
+configured_addons() {
+  local file="${XDG_CONFIG_HOME:-$HOME/.config}/sbx-up/addons" where names path
+  [ -f "$file" ] || return 0
+  while read -r where names || [ -n "$where" ]; do  # also a last line without a newline
+    case "$where" in ""|"#"*) continue ;; esac
+    path="$where"
+    case "$path" in "~") path="$HOME" ;; "~/"*) path="$HOME/${path#"~/"}" ;; esac
+    # Resolved like PROJECT (cd -P), so a symlinked ~/projects or /tmp still matches.
+    [ "$where" = "*" ] || [ ! -d "$path" ] || path="$(cd -P "$path" && pwd)"
+    path="${path%/}"
+    if [ "$where" = "*" ] || [ "$path" = "$1" ]; then
+      tr ' ,\t' '\n\n\n' <<<"$names" | sed '/^$/d; /^#/,$d'
+    fi
+  done <"$file"
+}
+
+# Where sbx-up records the add-ons a sandbox was created with (one per line).
+addons_record() {
+  printf '%s/sbx-up/addons/%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1"
+}
+
+# " +a +b" for the add-ons a sandbox was created with, for the command that rebuilds or reopens it.
+#   recorded_addons shop-all  (record: orch)  =>  ' +orch'
+recorded_addons() {
+  local file a
+  file="$(addons_record "$1")"
+  [ -f "$file" ] || return 0
+  while IFS= read -r a || [ -n "$a" ]; do  # also a last line without a newline
+    [ -n "$a" ] && printf ' +%q' "$a"  # %q: the result goes through eval and into a terminal
+  done <"$file"
+  return 0
+}
+
 # True for the flavors sbx-up starts: shell, all and every agent.
 is_flavor() {
   case "$1" in
@@ -670,6 +734,15 @@ if [ "$FLAVOR" = all ] && [ $# -gt 0 ] && [ "$1" != shell ] && [ "$1" != all ] &
   shift
 fi
 
+# +ADDON...: optional mixins from addons/, in the order given.
+ADDONS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    +*) ADDONS+=("${1#+}"); shift ;;
+    *) break ;;
+  esac
+done
+
 if [ -n "$SEALED" ]; then
   # A fixed, emptied directory instead of the project: nothing from the host is mounted.
   NAME="sealed-$FLAVOR${SEALED_NAME:+-$SEALED_NAME}"
@@ -723,6 +796,31 @@ if [ ${#ARGS[@]} -eq 0 ] && [ -n "$LAUNCH_AGENT" ]; then
 fi
 [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
 
+# Add-ons from the host config for this project (sealed: only the * lines), then the ones asked
+# for, each once and after the agents, so an add-on can build on an agent's mixin.
+CONFIG_ADDONS=()
+ADDONS_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/sbx-up/addons"
+# Fail closed: an unreadable config would look empty, and a rebuild would lose its add-ons.
+if [ -e "$ADDONS_CONFIG" ] && [ ! -r "$ADDONS_CONFIG" ]; then
+  echo "sbx-up: cannot read $ADDONS_CONFIG" >&2
+  exit 1
+fi
+while IFS= read -r a; do CONFIG_ADDONS+=("$a"); done < <(
+  if [ -n "$SEALED" ]; then configured_addons "*"; else configured_addons "$PROJECT"; fi)
+WANT_ADDONS=()
+for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; do
+  case "$a" in
+    ""|*/*|.*|*" "*) echo "sbx-up: not an add-on name: +$a" >&2; exit 2 ;;
+  esac
+  case " ${WANT_ADDONS[*]+${WANT_ADDONS[*]}} " in *" $a "*) continue ;; esac
+  if [ ! -f "$REPO/addons/$a/$a.yaml" ]; then
+    echo "sbx-up: no add-on $a (addons/$a/$a.yaml); add-ons: $(addon_names | tr '\n' ' ' | sed 's/ $//')" >&2
+    exit 2
+  fi
+  WANT_ADDONS+=("$a")
+  KITS+=(--kit "$REPO/addons/$a")
+done
+
 if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
   for dir in "$PROJECT"/.sbx-kits/*/; do
     [ -d "$dir" ] || continue
@@ -748,6 +846,12 @@ fi
 REUSE=""
 if [ -n "$EXISTS" ] && [ -z "$REBUILD" ] && { [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ]; }; then
   REUSE=1
+  # A reused sandbox keeps its kits: say so when it lacks an add-on asked for.
+  for a in ${WANT_ADDONS[@]+"${WANT_ADDONS[@]}"}; do
+    if ! grep -qxF "$a" "$(addons_record "$NAME")" 2>/dev/null; then
+      echo "sbx-up: $NAME was created without +$a; sbx-up -r ... to add it" >&2
+    fi
+  done
 fi
 
 [ -n "$YES" ] || [ -n "$DRY_RUN" ] || confirm
@@ -755,6 +859,15 @@ fi
 # Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
 # sandboxes mount an empty directory, so there is nothing to lock.
 [ -n "$SEALED" ] || set_lock uchg "$PROJECT"
+
+# Record the add-ons this sandbox is created with, for the reuse warning and rebuild-open. Before
+# the removal below, so a state directory that can't be written stops sbx-up while the old
+# sandbox still exists. Not with -n, which changes nothing.
+if [ -z "$REUSE" ] && [ -z "$DRY_RUN" ]; then
+  RECORD="$(addons_record "$NAME")"
+  mkdir -p "$(dirname "$RECORD")"
+  if [ ${#WANT_ADDONS[@]} -gt 0 ]; then printf '%s\n' "${WANT_ADDONS[@]}"; fi >"$RECORD"
+fi
 
 # Remove the sandbox being replaced before touching its workspace: if removal fails, set -e stops
 # here and the old sandbox keeps its files.

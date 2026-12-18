@@ -92,7 +92,7 @@ kept as `refs/orch/<id>` until `orch clean`, which only removes reviews that hav
 ## Tests
 
 ```bash
-python3 -m unittest discover -s shell-base/orch/tests
+python3 -m unittest discover -s addons/orch/orch/tests
 ```
 
 [`SPEC.md`](SPEC.md) lists what orch promises, as numbered rules. Every test names the rules it
