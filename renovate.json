@@ -78,7 +78,7 @@
   ],
   "customManagers": [
     {
-      // Docker's agent mixins (sbx/claude-mixin, sbx/antigravity-mixin, sbx/codex-mixin, ...: Docker Hardened
+      // Docker's agent mixins (sbx/claude-mixin, sbx/antigravity-mixin, sbx/codex-mixin, sbx/vibe-mixin, ...: Docker Hardened
       // Images), composed onto shell-base by `bin/sbx-up <agent>` and `sbx-up all`. Each
       // agents/<agent>.ref holds one `repo:tag@digest` line. Their tags are the agents' versions
       // (2.1.285), so the docker versioning picks the newest release and keeps the digest pinned to it.

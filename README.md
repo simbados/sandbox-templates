@@ -25,6 +25,10 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
     (`codex`) and OpenAI's allow list. With `sbx secret set openai` it uses an API key or ChatGPT
     sign-in through the proxy; without one, `codex` asks you to log in inside the sandbox. The
     mixin runs codex without approvals or its own sandbox (the sbx sandbox is the boundary).
+  - `vibe.ref`: [`sbx/vibe-mixin`](https://hub.docker.com/r/sbx/vibe-mixin) adds Mistral Vibe
+    (`vibe`, started with `vibe-start`) and Mistral's allow list. The proxy injects the Mistral API
+    key; Vibe's state lives in the `~/.vibe` volume. Its `all: no` line keeps it out of `sbx-up all`
+    for now.
 - `bin/sbx-up`: composes shell-base and the agent mixins with a project's mixins and (re)creates the sandbox.
 - `project-template/`: a starting `.sbx-kits/` for projects.
 
@@ -84,7 +88,8 @@ sbx-up shell          # shell-base + the project's .sbx-kits/ mixins, opens bash
 sbx-up claude         # ... + claude-mixin, starts Claude Code in auto mode
 sbx-up antigravity    # ... + antigravity-mixin, starts agy
 sbx-up codex          # ... + codex-mixin, starts codex
-sbx-up all            # ... + every agent in agents/, opens bash with claude, agy and codex installed
+sbx-up vibe           # ... + vibe-mixin, starts Mistral Vibe
+sbx-up all            # ... + every agent in agents/, opens bash with claude, agy and codex installed (not vibe)
 sbx-up all claude     # the same <project>-all sandbox, started with claude instead of bash
 sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
 sbx-up -y claude      # start without the confirmation prompt
