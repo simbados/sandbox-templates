@@ -35,8 +35,11 @@
 
 ## Documentation
 
-- Write plans, design notes, ideas, and reports as clean **Markdown** (`.md`) so they render well on both laptop and mobile terminals.
-- Include diagrams where they help understanding—use compact Unicode box-drawing diagrams (≤ 55 characters wide so they don't wrap on mobile).
+- Write plans, design notes, ideas, and reports as one self-contained **HTML** file each: inline CSS and JS, no external requests (no CDN, web fonts, frameworks, or remote images), so it opens offline from disk. Make it readable on a phone too.
+- Structure it clearly: a heading per topic, the point first, then the details. Use tables and lists where they beat prose.
+- Write simple, concise language: as few words as possible without losing the context needed to understand a concept.
+- Include diagrams where they help understanding, as inline SVG.
+- Files that tools or GitHub read as Markdown stay Markdown: `README.md`, `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, changelogs. They follow the same rules on structure and language.
 
 ## Coding Guidelines
 
