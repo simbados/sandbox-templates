@@ -19,7 +19,7 @@ FAILED=0
 # Extracts `uses:` references from a workflow/action YAML file.
 # Ignores comment lines (`#...`). Emits tab-separated records:
 #   `<kind>\t<file>\t<line>\t<owner/repo>\t<ref>\t<raw_ref>`
-# where `<kind>` is `EXT` (external action), `SKIP` (local `./` or `docker://`), or `ERR` (empty).
+# where `<kind>` is `EXT` (external action), `SKIP` (local `./`), or `ERR` (empty).
 #   extract_uses .github/workflows/ci.yml
 #     =>  EXT	.github/workflows/ci.yml	12	actions/checkout	3d3c42e5...	actions/checkout@3d3c42e5...
 extract_uses() {
@@ -45,7 +45,11 @@ extract_uses() {
         printf "ERR\t%s\t%d\t-\t-\t(empty or multi-line uses: value)\n", file, NR
         next
       }
-      if (val ~ /^\.\// || val ~ /^docker:\/\//) {
+      if (tolower(val) ~ /^docker:/) {
+        printf "ERR\t%s\t%d\t-\t-\t(unsupported container action: %s)\n", file, NR, val
+        next
+      }
+      if (val ~ /^\.\//) {
         printf "SKIP\t%s\t%d\t-\t-\t%s\n", file, NR, val
         next
       }

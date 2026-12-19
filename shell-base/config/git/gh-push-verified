@@ -151,7 +151,7 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
     tree_entries="$(jq -c --arg path "$path" \
       '. + [{path: $path, mode: "100644", type: "blob", sha: null}]' <<<"$tree_entries")"
   else
-    mode="$(git ls-tree HEAD -- ":(literal)$path" | awk '{print $1}')"
+    mode="$(git ls-tree --full-tree HEAD -- ":(literal)$path" | awk '{print $1}')"
     if [ "$mode" = 160000 ]; then
       echo "gh-push-verified: submodules are not supported ($path)" >&2
       exit 1
@@ -189,6 +189,12 @@ else
   gh api "repos/$REPO/git/refs" -X POST -f "ref=refs/heads/$BRANCH" -f "sha=$NEW_COMMIT" >/dev/null
 fi
 
-git fetch --quiet origin "$BRANCH" || true
 echo "Pushed $REPO@$BRANCH -> $NEW_COMMIT (verified: $VERIFIED)"
-echo "Hint: remote holds the GitHub-signed commit; run \`git reset --hard origin/$BRANCH\` to align local HEAD."
+if ! git fetch --quiet origin "$BRANCH" ||
+   [ "$(git rev-parse --verify "refs/remotes/origin/$BRANCH" 2>/dev/null)" != "$NEW_COMMIT" ]; then
+  echo "Local tracking ref did not sync to $NEW_COMMIT. Check origin/$BRANCH before aligning." >&2
+elif [ "$(git symbolic-ref --short -q HEAD)" = "$BRANCH" ] &&
+     [ -z "$(git status --porcelain)" ] &&
+     [ "$(git rev-parse HEAD^{tree})" = "$NEW_TREE" ]; then
+  echo "To align this branch with the identical signed tree, run git reset --soft $NEW_COMMIT"
+fi
