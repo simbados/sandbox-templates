@@ -146,17 +146,11 @@ function spp --description 'publish ports of <project>-all, e.g. spp 8080'
 end
 ```
 
-**Workspace identity.** The launcher reserves each name for a physical project path
-in `$XDG_STATE_HOME/sbx-up/workspaces/` (default `~/.local/state/sbx-up/workspaces/`).
-Project names starting with `sealed-` and the name `sealed` gain a `project-` prefix.
-Two projects with the same normalized name need distinct directory names.
-
-For an existing sandbox created before this change, first verify its mounted path
-on the host. To adopt it, create the state directory and save that absolute
-physical path as one line in a file named after the sandbox. Never adopt an
-unverified workspace. After removing a sandbox, remove its record if you want
-to reuse the name elsewhere. Creating or replacing sandboxes outside the
-launcher can invalidate the record.
+**Workspace identity.** Names come from the folder name, so `/a/shop` and `/b/shop` both map to
+`shop-<flavor>`. Before reusing or removing a sandbox, `sbx-up` checks with `sbx ls --json` that it
+mounts this project, and stops otherwise. Give such projects distinct folder names. A project named
+`sealed` or `sealed-…` gets a `project-` prefix, so it can't take a sealed session's name; its old
+sandbox, if any, is left behind (`sbx rm` it).
 
 `sbx-up rebuild-open` (run on the host, `-n` for a dry run) finds the
 [Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|all|<agent>`, or, when

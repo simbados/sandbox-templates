@@ -862,17 +862,23 @@ if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
   done
 fi
 
-# Reuse and removal both operate by name alone. Keep the physical workspace
-# outside the project so a second checkout cannot claim the same name.
-BINDING="${XDG_STATE_HOME:-$HOME/.local/state}/sbx-up/workspaces/$NAME"
 EXISTS=""
 # Fail closed: if sbx can't list its sandboxes (e.g. still restarting after an update), an existing
 # sandbox would look missing and be created again from scratch.
-SANDBOXES="$(sbx ls -q)" || { echo "sbx-up: sbx ls failed, is sbx running?" >&2; exit 1; }
-if grep -qxF "$NAME" <<<"$SANDBOXES"; then
+SANDBOXES="$(sbx ls --json)" || { echo "sbx-up: sbx ls failed, is sbx running?" >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "sbx-up: jq not found (part of macOS 15+)" >&2; exit 1; }
+SANDBOXES="$(jq -c '. // []' <<<"$SANDBOXES")" && jq -e 'type == "array"' <<<"$SANDBOXES" >/dev/null ||
+  { echo "sbx-up: cannot read sbx ls --json output" >&2; exit 1; }
+# Names come from the folder name only, so /a/shop and /b/shop both map to shop-claude. Reuse and
+# removal act on the name, so first check that the sandbox mounts this project and no other.
+#   sbx ls --json  =>  [{"name": "shop-claude", "workspaces": ["/Users/me/projects/shop"], ...}]
+if jq -e --arg n "$NAME" 'any(.[]; .name == $n)' <<<"$SANDBOXES" >/dev/null; then
   EXISTS=1
-  if [ ! -f "$BINDING" ] || ! printf '%s\n' "$PROJECT" | cmp -s - "$BINDING"; then
-    echo "sbx-up: unknown or different workspace for $NAME, refusing reuse or removal. Check $BINDING and the host sandbox before continuing." >&2
+  WORKSPACE="$(jq -r --arg n "$NAME" \
+    'first(.[] | select(.name == $n)) | .workspaces // [] | if length == 1 then .[0] else "" end' \
+    <<<"$SANDBOXES")"
+  if [ "$WORKSPACE" != "$PROJECT" ]; then
+    echo "sbx-up: $NAME mounts ${WORKSPACE:-an unknown workspace}, not $PROJECT; refusing reuse or removal" >&2
     exit 1
   fi
 fi
@@ -904,18 +910,6 @@ fi
 RECORD=""
 RECORD_NEW=""
 if [ -z "$REUSE" ] && [ -z "$DRY_RUN" ]; then
-  mkdir -p "$(dirname "$BINDING")"
-  if [ -z "$EXISTS" ]; then
-    # Reserve the name atomically even if two projects launch at once.
-    binding_tmp="$(mktemp "$BINDING.XXXXXX")"
-    printf '%s\n' "$PROJECT" > "$binding_tmp"
-    if ! ln "$binding_tmp" "$BINDING" 2>/dev/null && ! cmp -s "$binding_tmp" "$BINDING"; then
-      rm -f "$binding_tmp"
-      echo "sbx-up: name $NAME reserved for another workspace in $BINDING" >&2
-      exit 1
-    fi
-    rm -f "$binding_tmp"
-  fi
   RECORD="$(addons_record "$NAME")"
   RECORD_NEW="$(dirname "$RECORD")/.$NAME.new"
   mkdir -p "$(dirname "$RECORD")"

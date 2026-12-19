@@ -14,7 +14,15 @@ export PATH="$tmp/bin:$PATH"
 mkdir -p "$tmp"/{bin,a/shop/.git,b/shop,sealed,linked,.github/workflows}
 cat > "$tmp/bin/sbx" <<'STUB'
 #!/usr/bin/env bash
-if [[ $1 == ls ]]; then echo "${EXISTING:-}"; else echo "$*" >> "$HOME/calls"; fi
+# EXISTING="name=workspace": the one sandbox sbx ls reports (an empty workspace: none known).
+if [[ $1 == ls ]]; then
+  if [[ -n ${EXISTING:-} ]]; then
+    jq -n --arg n "${EXISTING%%=*}" --arg w "${EXISTING#*=}" \
+      '[{name: $n, workspaces: (if $w == "" then [] else [$w] end)}]'
+  else
+    echo '[]'
+  fi
+else echo "$*" >> "$HOME/calls"; fi
 STUB
 cat > "$tmp/bin/chflags" <<'STUB'
 #!/usr/bin/env bash
@@ -36,14 +44,22 @@ refuse() {
 bin/sbx-up -y shell "$tmp/a/shop"
 test -d "$tmp/a/shop/.git/hooks"
 grep -q '.git/hooks' "$tmp/flags"
-export EXISTING=shop-shell
+export EXISTING="shop-shell=$(cd -P "$tmp/a/shop" && pwd)"
 refuse shell "$tmp/b/shop"
+grep -q 'refusing reuse or removal' "$tmp/error"
 refuse -r shell "$tmp/b/shop"
 bin/sbx-up -y shell "$tmp/a/shop"
 grep -q '^run --name shop-shell' "$tmp/calls"
-export EXISTING=sealed-shell
+export EXISTING="shop-shell="
+refuse shell "$tmp/a/shop"
+grep -q 'unknown workspace' "$tmp/error"
+export EXISTING="sealed-shell=$(cd -P "$tmp/sealed" && pwd)"
 refuse sealed -k shell
 refuse sealed shell
+export EXISTING="sealed-shell=$XDG_CACHE_HOME/sbx-up/sealed-shell"
+: > "$tmp/calls"
+bin/sbx-up -y sealed -k shell
+grep -q '^run --name sealed-shell' "$tmp/calls"
 bin/sbx-up -y shell "$tmp/sealed"
 grep -q 'run --name project-sealed-shell ' "$tmp/calls"
 touch "$tmp/linked/.git"
