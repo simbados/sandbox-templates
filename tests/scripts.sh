@@ -11,12 +11,18 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME=$tmp XDG_STATE_HOME=$tmp/state XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 export PATH="$tmp/bin:$PATH"
-mkdir -p "$tmp"/{bin,a/shop/.git,b/shop,sealed,linked,.github/workflows}
+mkdir -p "$tmp"/{bin,a/shop/.git,b/shop,sealed,linked,hooked/.git/hooks,fresh,.github/workflows}
 cat > "$tmp/bin/sbx" <<'STUB'
 #!/usr/bin/env bash
 # EXISTING="name=workspace": the one sandbox sbx ls reports (an empty workspace: none known).
+# LS_JSON: raw output instead. LS_LATER: raw output from the second ls on.
 if [[ $1 == ls ]]; then
-  if [[ -n ${EXISTING:-} ]]; then
+  n=$(($(cat "$HOME/ls-count" 2>/dev/null || echo 0) + 1)); echo "$n" > "$HOME/ls-count"
+  if [[ -n ${LS_LATER:-} && $n -gt 1 ]]; then
+    echo "$LS_LATER"
+  elif [[ -n ${LS_JSON:-} ]]; then
+    echo "$LS_JSON"
+  elif [[ -n ${EXISTING:-} ]]; then
     jq -n --arg n "${EXISTING%%=*}" --arg w "${EXISTING#*=}" \
       '[{name: $n, workspaces: (if $w == "" then [] else [$w] end)}]'
   else
@@ -65,6 +71,27 @@ grep -q 'run --name project-sealed-shell ' "$tmp/calls"
 touch "$tmp/linked/.git"
 bin/sbx-up -y shell "$tmp/linked"
 grep -q 'uchg .git ' "$tmp/flags"
+# A symlink inside a locked path would leave its target writable.
+unset EXISTING
+ln -s ../../run.sh "$tmp/hooked/.git/hooks/post-checkout"
+refuse shell "$tmp/hooked"
+grep -q 'refusing symlinks inside' "$tmp/error"
+# sbx ls output that isn't an array of objects must stop sbx-up, not look like "no sandbox".
+for out in '[1]' '{}' 'not json'; do
+  LS_JSON=$out refuse shell "$tmp/fresh"
+  grep -q 'cannot read sbx ls' "$tmp/error"
+done
+# A sandbox that appears while the prompt waits must stop sbx-up (the prompt reads /dev/tty).
+rm -f "$tmp/ls-count"
+: > "$tmp/calls"
+fresh=$(cd -P "$tmp/fresh" && pwd)
+if printf 'y\n' | LS_LATER='[{"name":"fresh-shell","workspaces":["/elsewhere"]}]' \
+   python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' bin/sbx-up shell "$fresh" \
+   > "$tmp/error" 2>&1; then
+  echo "Expected rejection after the prompt" >&2; exit 1
+fi
+grep -q 'fresh-shell mounts /elsewhere' "$tmp/error"  # only the second ls reports it
+test ! -s "$tmp/calls"
 ln -s missing "$tmp/b/shop/.sbx-kits"
 refuse shell "$tmp/b/shop"
 grep -q 'symlink' "$tmp/error"

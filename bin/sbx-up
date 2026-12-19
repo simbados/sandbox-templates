@@ -196,6 +196,14 @@ set_lock() {
     fi
   done
   while IFS= read -r path; do paths+=("$path"); done < <(existing_lock_paths "$project")
+  # chflags -R locks a symlink, not its target: a hook linked to a file the sandbox can edit would
+  # stay writable and still run on the host. So nothing inside a locked path may be a symlink.
+  if [ "$flag" = uchg ] && [ ${#paths[@]} -gt 0 ] &&
+     [ -n "$(cd "$project" && find "${paths[@]}" -type l -print -quit)" ]; then
+    echo "sbx-up: refusing symlinks inside ${paths[*]} in $project:" >&2
+    (cd "$project" && find "${paths[@]}" -type l) >&2
+    exit 1
+  fi
   if [ "$flag" = uchg ]; then
     [ -e "$project/.sbx-kits" ] || paths+=(.sbx-kits)
     if [ -d "$project/.git" ] && [ ! -e "$project/.git/hooks" ]; then
@@ -862,26 +870,29 @@ if [ -z "$SEALED" ] && [ -d "$PROJECT/.sbx-kits" ]; then
   done
 fi
 
-EXISTS=""
-# Fail closed: if sbx can't list its sandboxes (e.g. still restarting after an update), an existing
-# sandbox would look missing and be created again from scratch.
-SANDBOXES="$(sbx ls --json)" || { echo "sbx-up: sbx ls failed, is sbx running?" >&2; exit 1; }
-command -v jq >/dev/null 2>&1 || { echo "sbx-up: jq not found (part of macOS 15+)" >&2; exit 1; }
-SANDBOXES="$(jq -c '. // []' <<<"$SANDBOXES")" && jq -e 'type == "array"' <<<"$SANDBOXES" >/dev/null ||
-  { echo "sbx-up: cannot read sbx ls --json output" >&2; exit 1; }
-# Names come from the folder name only, so /a/shop and /b/shop both map to shop-claude. Reuse and
-# removal act on the name, so first check that the sandbox mounts this project and no other.
+# Sets EXISTS=1 if sandbox NAME exists, else EXISTS="". Names come from the folder name only, so
+# /a/shop and /b/shop both map to shop-claude, and reuse and removal act on the name: so an
+# existing sandbox must mount PROJECT and no other, or sbx-up stops. Fails closed: if sbx can't
+# list its sandboxes (e.g. still restarting after an update), an existing one would look missing
+# and be created again from scratch.
 #   sbx ls --json  =>  [{"name": "shop-claude", "workspaces": ["/Users/me/projects/shop"], ...}]
-if jq -e --arg n "$NAME" 'any(.[]; .name == $n)' <<<"$SANDBOXES" >/dev/null; then
+check_workspace() {
+  local list workspace
+  list="$(sbx ls --json)" || { echo "sbx-up: sbx ls failed, is sbx running?" >&2; exit 1; }
+  command -v jq >/dev/null 2>&1 || { echo "sbx-up: jq not found (part of macOS 15+)" >&2; exit 1; }
+  list="$(jq -c '. // [] | if type == "array" and all(.[]; type == "object") then . else error end' \
+    <<<"$list" 2>/dev/null)" || { echo "sbx-up: cannot read sbx ls --json output" >&2; exit 1; }
+  EXISTS=""
+  jq -e --arg n "$NAME" 'any(.[]; .name == $n)' <<<"$list" >/dev/null || return 0
   EXISTS=1
-  WORKSPACE="$(jq -r --arg n "$NAME" \
-    'first(.[] | select(.name == $n)) | .workspaces // [] | if length == 1 then .[0] else "" end' \
-    <<<"$SANDBOXES")"
-  if [ "$WORKSPACE" != "$PROJECT" ]; then
-    echo "sbx-up: $NAME mounts ${WORKSPACE:-an unknown workspace}, not $PROJECT; refusing reuse or removal" >&2
+  workspace="$(jq -r --arg n "$NAME" 'first(.[] | select(.name == $n)) | .workspaces
+    | if type == "array" and length == 1 and (.[0] | type) == "string" then .[0] else "" end' <<<"$list")"
+  if [ "$workspace" != "$PROJECT" ]; then
+    echo "sbx-up: $NAME mounts ${workspace:-an unknown workspace}, not $PROJECT; refusing reuse or removal" >&2
     exit 1
   fi
-fi
+}
+check_workspace
 
 # Reuse: `sbx run --name` restarts and attaches to the existing sandbox (see below). sealed reuses
 # only with -k; without it, a kept or left-behind sandbox is replaced.
@@ -896,7 +907,13 @@ if [ -n "$EXISTS" ] && [ -z "$REBUILD" ] && { [ -z "$SEALED" ] || [ -n "$SEALED_
   done
 fi
 
-[ -n "$YES" ] || [ -n "$DRY_RUN" ] || confirm
+if [ -z "$YES" ] && [ -z "$DRY_RUN" ]; then
+  confirm
+  # Another sbx-up may have replaced the sandbox while the prompt waited: check again.
+  was="$EXISTS"
+  check_workspace
+  [ "$EXISTS" = "$was" ] || { echo "sbx-up: $NAME changed while waiting, not continuing" >&2; exit 1; }
+fi
 
 # Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
 # sandboxes mount an empty directory, so there is nothing to lock.
