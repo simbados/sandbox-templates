@@ -29,6 +29,7 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
   `addons/orch/` is orch and the `cross-review` skill (see below).
 - `bin/sbx-up`: composes shell-base, the agent mixins and the add-ons asked for with a project's mixins and (re)creates the sandbox.
 - `project-template/`: a starting `.sbx-kits/` for projects.
+- `scripts/harden-package-managers.sh`: standalone POSIX `sh` script that applies `shell-base`'s package-manager hardening to images or containers not built from `shell-base` (see below).
 
 ## Setup
 
@@ -250,6 +251,43 @@ host) or with an API key stored once on the host: `sbx secret set anthropic`.
 Copy `project-template/.sbx-kits/` into a project with `sbx-up kit`. Each `.sbx-kits/<name>/<name>.yaml` is a v3 mixin:
 allow-listed hosts, install commands and files, and optionally a `<name>.dockerfile` for tools
 that are better built once. See `project-template/README.md`.
+
+## Hardening other images
+
+For images or containers that are not built from `shell-base`,
+[`scripts/harden-package-managers.sh`](scripts/harden-package-managers.sh) applies the same
+package-manager supply-chain hardening (POSIX `sh`, no extra dependencies, idempotent):
+
+- user-level release-age and hardening configs for `npm`, `pnpm`, `uv`, `pip`, `cargo`, `yarn`,
+  `bun`, and `mise` (default: 7 days, preserving unrelated existing settings);
+- `/etc/profile.d/99-harden-package-managers.sh` (and `/etc/fish/conf.d/` when fish is installed)
+  for `NPM_CONFIG_*` and `YARN_ENABLE_SCRIPTS=false`;
+- `apt` hardening when `apt` is present: `Acquire::Retries "0";` and rewriting active sources
+  (`sources.list`, `*.sources`, `*.list`) from `http://` to `https://` after verifying
+  `ca-certificates`.
+
+In a Dockerfile (running as `root`, targeting a non-root user such as `node`):
+
+```dockerfile
+COPY scripts/harden-package-managers.sh /tmp/harden-package-managers.sh
+RUN /tmp/harden-package-managers.sh --user node && rm /tmp/harden-package-managers.sh
+```
+
+A `RUN` script cannot set Docker image `ENV` metadata, so for non-login / non-interactive processes
+to also inherit `NPM_CONFIG_*` and `YARN_ENABLE_SCRIPTS=false` (preventing a project's `.npmrc` or
+`.yarnrc.yml` from loosening them), paste the block printed by:
+
+```bash
+./scripts/harden-package-managers.sh --print-env
+```
+
+Common flags (`--help` lists all of them):
+
+- `--user USER`: write user configs to `USER`'s home as `USER` (via `setpriv`/`sudo`/`su`).
+- `--home DIR`: target a specific home directory instead of `$HOME`.
+- `--user-only`: write only user-level configs (skips `/etc/profile.d` and `apt`; works without root/`sudo`).
+- `--skip-apt` / `--skip-apt-https`: skip all `apt` changes, or keep `Acquire::Retries "0"` without rewriting `http://` sources (useful on mirrors without HTTPS).
+- `--min-age-days N`: override the 7-day minimum release age.
 
 ## Changing the base
 
