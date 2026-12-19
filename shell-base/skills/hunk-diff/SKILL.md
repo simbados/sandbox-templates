@@ -5,24 +5,19 @@ description: >
   or pending changes with hunk, or to answer the user's notes and replies in a Hunk review.
 ---
 
-Load the Hunk skill and use it for this review. Run `hunk skill path` to get the skill path.
+Load Hunk's own skill for the review: `hunk skill path` prints where it is.
 
 ## Answer the user's notes while the review is open
 
-The user replies to your comments in Hunk (`R` on a comment) or adds their own notes. Hunk does
-not notify you of these, so after posting your comments, watch for them yourself:
+Hunk doesn't tell you when the user adds a note or replies (`R`). So after posting your comments:
 
-1. Start a background watch (e.g. Claude's Monitor tool with a 30-minute timeout, or a background shell task), description
-   "new Hunk notes from the user", using the script below. It polls the live session every 3
-   seconds, stays silent while nothing changes, and prints one JSON line per new or edited user
-   note. Run it from the repo the review belongs to.
-2. When a note arrives, read it and answer in its thread:
-   `hunk session comment add --repo . --reply-to <note id> --summary "..."`. A reply inherits the
-   parent's anchor, so do not start a new root comment for it. If the note asks for a code change,
-   make it, then say so in the reply.
-3. When the watch expires, start it again, until the user says the review is done or the script
-   exits because the Hunk window was closed. Do not poll with a recurring agent loop (like `/loop`):
-   that runs a full turn every minute even when nothing changed.
+1. Check existing notes once: `hunk session comment list --repo . --type user`.
+2. Run the script below as a background watch (e.g. Claude's Monitor tool, 30-minute timeout),
+   from the review's repo. It prints one JSON line per new or edited user note.
+3. Answer each note in its thread: `hunk session comment add --repo . --reply-to <id> --summary "…"`.
+   If it asks for a code change, make it and say so.
+4. When the watch expires, restart it, until the user ends the review or the script exits
+   (window closed). Don't poll with a recurring agent loop like `/loop`: it costs a turn a minute.
 
 ```bash
 # Prints each new or edited user note in the live Hunk session as one JSON line, e.g.
@@ -45,6 +40,3 @@ while true; do
   fi
 done
 ```
-
-Notes that already exist when the watch starts are not printed; check them once with
-`hunk session comment list --repo . --type user` before starting the watch.
