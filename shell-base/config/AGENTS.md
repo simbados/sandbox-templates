@@ -31,7 +31,7 @@
 
 - Commit your work yourself once a task or self-contained step is done and verified. Keep commits focused and explain what changed and why.
 - Use semantic commit messages: `[type] summary` (lowercase, imperative), with an optional body. Types: `feat`, `fix`, `chore`, `refactor`, `docs`, `test`. Example: `[feat] add default git config`.
-- Commits stay unsigned (`commit.gpgsign = false`); do not set up or attempt signing. Ask the user before pushing. Never push to or create a remote for a project that has none yet. On GitHub, push with `gh-push-verified` instead of `git push` (creates GitHub-signed Verified commits via the Git Data API, no signing key in the sandbox); on other hosts, use `git push`.
+- Commits stay unsigned (`commit.gpgsign = false`); do not set up or attempt signing. Ask the user before pushing. Push and open pull requests only to a repository that already exists and is already this project's remote. Never create a repository (`gh repo create` or the web UI), and never add a remote yourself. On GitHub, push with `gh-push-verified` instead of `git push` (creates GitHub-signed Verified commits via the Git Data API, no signing key in the sandbox); on other hosts, use `git push`.
 
 ## Documentation
 
