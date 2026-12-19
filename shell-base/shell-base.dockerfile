@@ -261,13 +261,17 @@ COPY skills /usr/share/shell-base/skills
 # links to /usr/share/shell-base/agy-skills, which holds a link per bundled skill. Add-ons
 # (addons/, layered on top by sbx) put their skills there too: they can't create links or write
 # under /home/agent themselves.
+# agy also gets no guidance from sbx. It reads global rules from ~/.gemini/AGENTS.md, so that links
+# to Codex's file: the same rules, plus the sbx block when codex-mixin is loaded (sbx adds it there
+# at start). Without codex-mixin agy gets the rules only.
 # sudo for /usr/share (root-owned); ~/.gemini stays the agent's own.
 RUN sudo mkdir -p /usr/share/shell-base/agy-skills && \
     for skill in /usr/share/shell-base/skills/*/; do \
       sudo ln -sfn "${skill%/}" /usr/share/shell-base/agy-skills/; \
     done && \
     mkdir -p /home/agent/.gemini/config && \
-    ln -sfn /usr/share/shell-base/agy-skills /home/agent/.gemini/config/skills
+    ln -sfn /usr/share/shell-base/agy-skills /home/agent/.gemini/config/skills && \
+    ln -sfn /home/agent/.codex/AGENTS.md /home/agent/.gemini/AGENTS.md
 
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the
 # workload with the image's ENTRYPOINT plus any arguments after `--`. sbx/shell's own entrypoint
