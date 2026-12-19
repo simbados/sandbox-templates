@@ -150,7 +150,10 @@ def parse_claude(text, _out_file=None):
     for ev in _lines(text):
         session = ev.get("session_id") or session
         if ev.get("type") == "result":
-            answer = ev.get("structured_output") or _json_block(ev.get("result", "")) or answer
+            if "structured_output" in ev:
+                answer = ev["structured_output"]
+            else:
+                answer = _json_block(ev.get("result", "")) or answer
     return answer, session
 
 
@@ -164,7 +167,10 @@ def parse_agy(text, _out_file=None):
             result = ev.get("result")
             if not isinstance(result, dict):
                 continue
-            answer = result.get("structured_output") or _json_block(result.get("response", "")) or answer
+            if "structured_output" in result:
+                answer = result["structured_output"]
+            else:
+                answer = _json_block(result.get("response", "")) or answer
     return answer, session
 
 
@@ -176,7 +182,7 @@ def parse_codex(text, out_file=None):
             session = ev.get("thread_id") or session
     answer = None
     if out_file and Path(out_file).exists():
-        raw = Path(out_file).read_text()
+        raw = Path(out_file).read_text(errors="replace")
         try:
             answer = json.loads(raw)
         except json.JSONDecodeError:

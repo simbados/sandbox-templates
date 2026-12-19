@@ -205,7 +205,7 @@ RUN mise install --locked
 
 # The user-level config directories the COPYs below fill, created first so they are agent-owned
 # rather than created root-owned by COPY. ~/.local/bin already exists (mise step).
-RUN mkdir -p ~/.claude ~/.config/helix ~/.config/git ~/.config/hunk/extensions
+RUN mkdir -p ~/.claude ~/.codex ~/.config/helix ~/.config/git ~/.config/hunk/extensions
 
 # Claude Code's classic renderer instead of its fullscreen one, which became the default when the
 # `tui` setting is unset. Fullscreen captures the mouse, so drags no longer reach tmux copy mode

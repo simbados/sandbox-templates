@@ -432,6 +432,17 @@ class EndToEnd(unittest.TestCase):
             self.assertIn(f"orch wait {rid}", text)
             self.assertEqual(self.run_orch(repo, table, "wait", rid).returncode, 0)
 
+    @spec("A1", "A9")
+    def test_bad_output_does_not_promote_prose(self):
+        prose = '{"findings":[]}'
+        result = {"structured_output": {}, "result": prose, "response": prose}
+        self.assertEqual(ag.parse_claude(json.dumps(dict(result, type="result")))[0], {})
+        self.assertEqual(ag.parse_agy(json.dumps({"event": "result", "result": result}))[0], {})
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "answer"
+            out.write_bytes(b"\xff")
+            self.assertIsNone(ag.parse_codex("", out)[0])
+
     @spec("C1")
     def test_clean_removes_only_finished_orch_reviews(self):
         table = self.agent("one", "review", json.dumps({"findings": []}))
@@ -457,7 +468,17 @@ class EndToEnd(unittest.TestCase):
             (reviews / "r-null" / "state.json").write_text("null")  # valid JSON, not a review
             outside = fake("r-link", "done", where=Path(tmp) / "elsewhere")
             (reviews / "r-link").symlink_to(outside)
-            self.assertIn("removed 1", self.run_orch(repo, table, "clean").stdout)
+            status = self.run_orch(repo, table, "status")
+            self.assertIn(rid, status.stdout)
+            self.assertIn("r-null", status.stderr)
+            for invalid in ("../outside", "/tmp/r-other", "r-link"):
+                with self.assertRaises(gitops.GitError):
+                    rv.review_dir(repo, invalid)
+            orphan = repo / ".orch" / "wt" / f"{rid}-one"
+            orphan.mkdir(parents=True, exist_ok=True)
+            clean = self.run_orch(repo, table, "clean")
+            self.assertIn(str(orphan), clean.stderr)
+            self.assertIn("removed 1", clean.stdout)
             self.assertFalse((reviews / rid).exists())
             for name in ("r-running", "r-noref", "r-link", "r-null"):
                 self.assertTrue((reviews / name).exists(), name)

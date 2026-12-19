@@ -79,7 +79,7 @@ JWT="${HEADER}.${PAYLOAD}.${SIGNATURE}"
 gh_app_api() {
   local resp
   if ! resp="$(curl -sSL --fail-with-body \
-    -H "Authorization: Bearer ${JWT}" \
+    --header @- <<<"Authorization: Bearer ${JWT}" \
     -H "Accept: application/vnd.github+json" \
     -H "X-GitHub-Api-Version: 2022-11-28" \
     "$@")"; then
