@@ -27,13 +27,14 @@ fi
 # the Dockerfile so edits outside those two fields stop the update.
 mapfile -t FILES < "$RESULT_FILE"
 for file in "${FILES[@]}"; do
-  [[ -f "$file" && ! -L "$file" ]] || exit 1
+  [[ -f "$file" && ! -L "$file" ]] || { echo "Not a regular file: $file" >&2; exit 1; }
   case "$file" in
     shell-base/mise.lock) ;;
     shell-base/shell-base.dockerfile)
       mask='s/(MISE_PLATFORM=linux-(arm64|x64); MISE_SHA256=)[0-9a-f]{64} /\1PIN /'
       original=$(git show "HEAD:$file" | sed -E "$mask")
-      [[ "$original" == "$(sed -E "$mask" "$file")" ]] || exit 1
+      [[ "$original" == "$(sed -E "$mask" "$file")" ]] ||
+        { echo "$file changed outside the MISE_SHA256 pins" >&2; exit 1; }
       ;;
     *) echo "Unexpected generated file: $file" >&2; exit 1 ;;
   esac
