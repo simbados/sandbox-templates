@@ -11,15 +11,15 @@ Adds to the notes sbx loads; where they differ, this file wins.
 ## Dependencies
 
 - Python: `uv`, never `pip`.
-- Before adding, installing, downloading or locking any package or tool, or editing a manifest, run the `scan-dependencies` skill and report the result. Clean: install without asking, say what and why; prefer a real tool to a workaround. Flagged: only with the user's approval.
+- Before adding, installing, downloading or locking any package or tool, or editing a manifest, run the `scan-dependencies` skill and report the result. Clean: you may install without asking, then say what and why; prefer a real tool to a workaround. Flagged: only with the user's approval.
 - Verify each download against the publisher's signature or the SHA-256 on its release page, and pin that checksum in scripts. Nothing to verify against: ask. Never pipe a download into a shell (`curl … | sh`).
 - Install from lockfiles that pin versions and hashes (`uv sync --locked`, `npm ci`, `mise install`).
 
 ## Network
 
 - Check local options first (installed tools, files, `--help`, `man`).
-- On a block or connection error, stop: name the domain and why you need it. Suggest only `sbx policy allow network --sandbox …`, never the global form, `"**"` or `sbx policy approval`. Don't work around the block (mirrors, proxies, other hosts); wait.
-- Invented URLs and hosts use the `.invalid` TLD, never made-up paths on real domains. Real, usable references (e.g. `sbx/playwright`) stay real.
+- On a block or connection error, stop: name the domain and why you need it. Suggest only `sbx policy allow network --sandbox <name> <domain>[,<domain>…]`, with the real name from `$SANDBOX_NAME`; never the global form, `"**"` or `sbx policy approval`. Don't work around the block (mirrors, proxies, other hosts); wait.
+- Invented URLs, hosts and registry references use the `.invalid` TLD, never made-up paths on real domains. Real, usable references (e.g. `sbx/playwright`) stay real.
 
 ## Git
 
