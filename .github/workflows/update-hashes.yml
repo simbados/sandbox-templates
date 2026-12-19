@@ -42,6 +42,7 @@ jobs:
 
   update-hashes:
     needs: verify-action-shas
+    timeout-minutes: 30
     # Only ever run against PRs actually opened by the Renovate app, or a manual
     # dispatch (already gated by GitHub's own write-access requirement for that
     # trigger). Prevents an arbitrary fork PR from getting this job to fetch
@@ -58,7 +59,7 @@ jobs:
       - name: Checkout PR branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # Don't leave the contents:write token in .git/config while the steps below run mise and
           # fetch release metadata. Nothing here pushes with git; commit_via_api.sh uses GH_TOKEN.
           persist-credentials: false
@@ -139,6 +140,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
         run: bash scripts/commit_via_api.sh
 

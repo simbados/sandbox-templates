@@ -1,0 +1,25 @@
+name: Repository tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch repository without third-party actions
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet FETCH_HEAD
+      - name: Test launchers and automation
+        run: bash tests/scripts.sh
+      - name: Test orch with fake reviewers
+        run: python3 -m unittest discover -s addons/orch/orch/tests
