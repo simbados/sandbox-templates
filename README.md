@@ -130,6 +130,9 @@ function __sbx_all --description 'name of the current project\'s <project>-all s
     set -l name (basename $dir | string lower | string replace -ra '[^a-z0-9.-]' - \
         | string replace -r '^[^a-z0-9]*' '' | string replace -ra -- '-{2,}' - | string replace -r -- '-$' '')
     test -n "$name"; or set name project
+    if string match -qr '^sealed(-|$)' -- $name
+        set name project-$name
+    end
     echo $name-all
 end
 function se  --description 'shell (or a command) in <project>-all'
@@ -142,6 +145,12 @@ function spp --description 'publish ports of <project>-all, e.g. spp 8080'
     sbx port publish (__sbx_all) $argv
 end
 ```
+
+**Workspace identity.** Names come from the folder name, so `/a/shop` and `/b/shop` both map to
+`shop-<flavor>`. Before reusing or removing a sandbox, `sbx-up` checks with `sbx ls --json` that it
+mounts this project, and stops otherwise. Give such projects distinct folder names. A project named
+`sealed` or `sealed-…` gets a `project-` prefix, so it can't take a sealed session's name; its old
+sandbox, if any, is left behind (`sbx rm` it).
 
 `sbx-up rebuild-open` (run on the host, `-n` for a dry run) finds the
 [Rex](https://www.superlogical.com/rex/docs) terminals that run `sbx-up shell|all|<agent>`, or, when

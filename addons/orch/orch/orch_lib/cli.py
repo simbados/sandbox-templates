@@ -106,10 +106,13 @@ def status():
     root = rv.reviews_dir(main_dir)
     rows = []
     for state_file in sorted(root.glob("*/state.json")) if root.exists() else []:
-        s = json.loads(state_file.read_text())
-        when = time.strftime("%m-%d %H:%M", time.localtime(s["created"]))
-        result = s.get("verdict") or s["status"]
-        rows.append(f"{s['id']}  {when}  {result:<15} {', '.join(s['reviewers'])}")
+        try:
+            s = json.loads(state_file.read_text())
+            when = time.strftime("%m-%d %H:%M", time.localtime(s["created"]))
+            result = s.get("verdict") or s["status"]
+            rows.append(f"{s['id']}  {when}  {result:<15} {', '.join(s['reviewers'])}")
+        except (OSError, ValueError, TypeError, KeyError, OverflowError):
+            print(f"Skipping invalid review state: {state_file}", file=sys.stderr)
     print("\n".join(rows) if rows else "no reviews yet (orch review)")
     return 0
 
@@ -122,7 +125,7 @@ def cmd_clean(argv):
         rdir = state_file.parent
         try:
             s = json.loads(state_file.read_text())
-        except (OSError, json.JSONDecodeError):
+        except (OSError, ValueError):
             continue
         if not isinstance(s, dict):
             continue
@@ -133,6 +136,8 @@ def cmd_clean(argv):
         if (rdir.is_symlink() or s.get("id") != rdir.name or not ref
                 or s.get("status") not in ("done", "error")):
             continue
+        for path in (root.parent / "wt").glob(f"{rdir.name}-*"):
+            print(f"Leftover review worktree, inspect before removal: {path}", file=sys.stderr)
         gitops.drop(main_dir, s["id"])
         shutil.rmtree(rdir)
         removed += 1

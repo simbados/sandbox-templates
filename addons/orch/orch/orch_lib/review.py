@@ -72,7 +72,12 @@ def reviews_dir(main):
 
 
 def review_dir(main, review_id):
-    return reviews_dir(main) / review_id
+    if not re.fullmatch(r"r-[a-zA-Z0-9-]+", review_id):
+        raise gitops.GitError(f"invalid review ID: {review_id}")
+    path = reviews_dir(main) / review_id
+    if path.is_symlink():
+        raise gitops.GitError(f"unexpected review symlink: {path}")
+    return path
 
 
 def new_id():

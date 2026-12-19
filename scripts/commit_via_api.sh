@@ -6,20 +6,45 @@
 # though the push itself is authenticated.
 #
 # Requires: gh (authenticated via GH_TOKEN/GITHUB_TOKEN), jq.
-# Env vars: REPO ("owner/repo"), BRANCH (branch to update).
+# Env vars: REPO ("owner/repo"), BRANCH (branch to update), optional EXPECTED_SHA (PR head).
 set -euo pipefail
 
 RESULT_FILE="changed_files.txt"
-COMMIT_MESSAGE="chore: sync pinned release hashes and regenerate Dockerfiles"
+COMMIT_MESSAGE="[chore] refresh pinned release hashes"
 
 if [ ! -s "$RESULT_FILE" ]; then
   echo "No changed files to commit."
   exit 0
 fi
 
-mapfile -t FILES < "$RESULT_FILE"
+base_commit_sha=$(git rev-parse HEAD)
+if [[ "$base_commit_sha" != "${EXPECTED_SHA:-$base_commit_sha}" ]]; then
+  echo "Checkout differs from the requested PR head" >&2
+  exit 1
+fi
 
-base_commit_sha=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq '.object.sha')
+# Only publish generated outputs. Ignore the checksum values when comparing
+# the Dockerfile so edits outside those two fields stop the update.
+mapfile -t FILES < "$RESULT_FILE"
+for file in "${FILES[@]}"; do
+  [[ -f "$file" && ! -L "$file" ]] || { echo "Not a regular file: $file" >&2; exit 1; }
+  case "$file" in
+    shell-base/mise.lock) ;;
+    shell-base/shell-base.dockerfile)
+      mask='s/(MISE_PLATFORM=linux-(arm64|x64); MISE_SHA256=)[0-9a-f]{64} /\1PIN /'
+      original=$(git show "HEAD:$file" | sed -E "$mask")
+      [[ "$original" == "$(sed -E "$mask" "$file")" ]] ||
+        { echo "$file changed outside the MISE_SHA256 pins" >&2; exit 1; }
+      ;;
+    *) echo "Unexpected generated file: $file" >&2; exit 1 ;;
+  esac
+done
+
+# GITHUB_TOKEN pushes do not trigger checks. Verify the generated inputs
+# before moving the branch or posting a status on the resulting commit.
+env -u GH_TOKEN -u GITHUB_TOKEN bash .github/scripts/verify-action-shas.sh
+env -u GH_TOKEN -u GITHUB_TOKEN bash .github/scripts/verify-image-signatures.sh
+
 base_tree_sha=$(gh api "repos/$REPO/git/commits/$base_commit_sha" --jq '.tree.sha')
 
 tree_entries="[]"
