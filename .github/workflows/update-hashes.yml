@@ -131,6 +131,14 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Run repository tests on the refreshed files
+        # The commit below is made with GITHUB_TOKEN, which starts no workflow, so tests.yml never
+        # runs on it: run the same tests here before publishing.
+        if: steps.result.outputs.changed == 'true' && github.event_name == 'pull_request'
+        run: |
+          bash tests/scripts.sh
+          python3 -m unittest discover -s addons/orch/orch/tests
+
       - name: Commit corrected hashes and Dockerfiles via GitHub API
         # Goes through the Git Data API instead of `git commit`/`git push` so
         # the resulting commit shows up as "Verified" on GitHub (GitHub signs
