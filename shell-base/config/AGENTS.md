@@ -26,6 +26,7 @@ Adds to the notes sbx loads; where they differ, this file wins.
 - Commit each verified step yourself, as `[type] summary` (lowercase, imperative; `feat`, `fix`, `chore`, `refactor`, `docs`, `test`), plus a body on why if needed. Commits stay unsigned.
 - When a feature is done and verified, push its branch to the project's existing remote and open a pull request there. No remote: don't push. Never push to `main`, push to any other repository, create a repository or add a remote.
 - On GitHub push with `gh-push-verified` (GitHub-signed commits), elsewhere with `git push`.
+- GitHub access is a bot account (a GitHub App) whose token the sbx proxy injects: `gh auth status` saying "not logged in", a 403 on `gh api user` and `permissions: false` on the repository are all expected. The bot can't change `.github/workflows/`: a push that touches them fails with 403 `Resource not accessible by integration`, so ask the user to push that branch, then open the pull request yourself.
 
 ## Documentation
 
