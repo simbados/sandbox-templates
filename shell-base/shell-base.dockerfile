@@ -205,7 +205,7 @@ RUN mise install --locked
 
 # The user-level config directories the COPYs below fill, created first so they are agent-owned
 # rather than created root-owned by COPY. ~/.local/bin already exists (mise step).
-RUN mkdir -p ~/.claude ~/.codex ~/.config/helix ~/.config/git ~/.config/hunk/extensions
+RUN mkdir -p ~/.claude ~/.codex ~/.config/helix ~/.config/git
 
 # Claude Code's classic renderer instead of its fullscreen one, which became the default when the
 # `tui` setting is unset. Fullscreen captures the mouse, so drags no longer reach tmux copy mode
@@ -228,14 +228,6 @@ ENV EDITOR=hx VISUAL=hx
 # ~/.gitconfig at runtime cannot replace it (values set there still win).
 COPY --chown=agent:agent config/git/gitconfig /home/agent/.config/git/config
 COPY --chown=agent:agent --chmod=0755 config/git/gh-push-verified /home/agent/.local/bin/gh-push-verified
-
-# Ships a default hunk config (theme, view settings) as the user-level config in ~/.config/hunk/,
-# so it applies in every project; a repo's own .hunk/config.toml still overrides it.
-COPY --chown=agent:agent config/hunk/hunk.toml /home/agent/.config/hunk/config.toml
-
-# Extension that shows a toast and rings the terminal bell when the agent comments or replies in a
-# live review (see the file's header).
-COPY --chown=agent:agent config/hunk/agent-notify.ts /home/agent/.config/hunk/extensions/agent-notify.ts
 
 # Ships the global agent guidance (package-manager and network-access rules) so it applies
 # regardless of which project directory a session starts in. The rules live in AGENTS.md so

@@ -8,7 +8,7 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
 
 - `shell-base/`: v3 workload kit. Docker's hardened Debian 13 sandbox
   ([`sbx/shell`](https://hub.docker.com/r/sbx/shell)) with Docker, fish,
-  mise (node, hunk, helix), supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, the shared agent guidance
+  mise (node, helix), supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, the shared agent guidance
   (`shell-base/config/AGENTS.md`), a default helix config (`shell-base/config/helix/`), the agent skills (`shell-base/skills/`)
   and a base network allow list. sbx builds it from this directory.
   Project-specific tools such as pnpm or uv go in the project's `.sbx-kits/`.
@@ -217,8 +217,8 @@ The agent skills in `shell-base/skills/` ship inside shell-base as bundled skill
 (`com.docker.sandbox/agent-skill@1`, sbx 0.48.0 or later), and sbx exposes them at
 `~/.claude/skills` in Claude sandboxes. Like the rest of the kit, a changed skill reaches a sandbox
 with `sbx-up -r`. sbx skips a bundled skill when its host skills store (`sbx skills ls`) already
-holds one of the same name, so remove the copies the old `bin/install-skills` put there once, with `sbx skills rm hunk-diff`
-and `sbx skills rm scan-dependencies`.
+holds one of the same name, so remove the copies the old `bin/install-skills` put there once, with `sbx skills rm scan-dependencies`
+(and `sbx skills rm hunk-diff`: that skill is gone, but an old copy there still reaches sandboxes).
 
 ### Cross-agent reviews (orch add-on)
 

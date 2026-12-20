@@ -43,7 +43,7 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      // The tools in shell-base/mise.toml (node, hunk, helix, uv), tracked by Renovate's
+      // The tools in shell-base/mise.toml (node, helix, uv), tracked by Renovate's
       // native mise manager, wait 3 days like the mise binary instead of the global 7.
       "matchManagers": ["mise"],
       "minimumReleaseAge": "3 days"

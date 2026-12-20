@@ -10,7 +10,7 @@ schemaVersion: "3"
 kind: workload
 displayName: Shell base (simbados)
 description: >-
-  Debian shell sandbox on Docker's hardened sbx/shell with Docker, fish, mise (node, hunk, helix),
+  Debian shell sandbox on Docker's hardened sbx/shell with Docker, fish, mise (node, helix),
   supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, and the shared agent guidance.
 sourceUrl: https://github.com/simbados/sandbox-templates
 
@@ -41,10 +41,6 @@ capabilities:
   - type: com.docker.sandbox/agent-skill@1
     optional: true
     config:
-      path: /usr/share/shell-base/skills/hunk-diff
-  - type: com.docker.sandbox/agent-skill@1
-    optional: true
-    config:
       path: /usr/share/shell-base/skills/scan-dependencies
 
   - type: com.docker.sandbox/network-policy@1
@@ -65,9 +61,6 @@ capabilities:
           - mise-versions.jdx.dev
           # Java version metadata for `mise use java@...`
           - mise-java.jdx.dev
-          # hunk docs (themes, config, extensions); hunk.dev redirects to www.
-          - hunk.dev
-          - www.hunk.dev
           # package registries
           - nodejs.org
           - registry.npmjs.org
