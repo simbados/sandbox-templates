@@ -152,7 +152,7 @@ RUN sudo apt-get update && \
 COPY --chown=agent:agent keys/mise-release.asc /tmp/mise-release.asc
 
 RUN set -eu; \
-    MISE_VERSION=2026.12.7; \
+    MISE_VERSION=2026.12.10; \
     case "$(uname -m)" in \
         x86_64) MISE_PLATFORM=linux-x64; MISE_SHA256=76af7c63ab8c198f9a3e071839b6b3d1b68697d39e99b9af7d3b3c103abefc1d ;; \
         aarch64) MISE_PLATFORM=linux-arm64; MISE_SHA256=c62afb6a98df20fb9c874c69df6deea0e22390a47e3f5360c1a8977741307740 ;; \
