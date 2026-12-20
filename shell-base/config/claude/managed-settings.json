@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "deny": ["mcp__claude-artifacts", "Artifact", "ArtifactComments", "ArtifactData", "ArtifactCheck"]
+  }
+}
