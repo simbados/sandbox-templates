@@ -34,6 +34,8 @@ ID_RE = re.compile(r"^t-[0-9a-f]{4,}$")
 TIME_FMT = "%Y-%m-%dT%H:%MZ"
 TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
 BY_RE = re.compile(r"^(me|agent@\S+)$")
+DOC_PATH_RE = re.compile(r"^docs(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$")
+DOC_SECTION_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 ARCHIVE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\.json$")
 ARCHIVE_AFTER = dt.timedelta(hours=48)
 GITIGNORE = "tasks.json\narchive/\n.lock\n.tmp-*\n"
@@ -271,6 +273,50 @@ def check_refs(task_id, needs, waiting_on, known):
         raise BrainError(f"no task {waiting_on}")
 
 
+def doc_problem(doc):
+    """Why doc isn't a usable link into .brain/docs/, or None when it is.
+    doc_problem("docs/week-1.html#notes")  =>  None
+    doc_problem("docs/../tasks.json")      =>  "must not contain .."
+    """
+    if doc.startswith("/"):
+        return "must not start with /"
+    if not doc.startswith("docs/"):
+        return "must start with docs/"
+    if ".." in doc:
+        return "must not contain .."
+    if "://" in doc:
+        return "must not contain ://"
+    if re.search(r"\s", doc):
+        return "must not contain spaces"
+    path, _, section = doc.partition("#")
+    parts = path.split("/")[1:]
+    if not parts or "" in parts:
+        return "must name a file under docs/, like docs/index.html#section"
+    if any(part.startswith(".") for part in parts):
+        return "must not have hidden (dot) segments"
+    # The board turns doc into a link, so only plain names: no %-escapes, \, ? or & to reinterpret.
+    if not DOC_PATH_RE.match(path) or ("#" in doc and not DOC_SECTION_RE.match(section)):
+        return "may only use letters, digits, '.', '_', '-' and '/' (and one '#section')"
+    return None
+
+
+def checked_doc(doc):
+    """doc if it's a valid link, else a BrainError.
+    checked_doc("docs/week-1.html#notes")  =>  "docs/week-1.html#notes"
+    """
+    problem = doc_problem(doc)
+    if problem:
+        raise BrainError(f"doc {doc}: {problem}")
+    return doc
+
+
+def warn_missing_doc(doc, docs_root):
+    """After saving: warn when the linked page isn't there (yet)."""
+    page = doc.partition("#")[0]
+    if not os.path.isfile(os.path.join(docs_root, ".brain", page)):
+        print(f"brain: warning: .brain/{page} doesn't exist (saved anyway)", file=sys.stderr)
+
+
 def set_state(task, state, on=None):
     if state == "waiting" and not (on and on.strip()):
         raise BrainError("waiting needs --on (a task id or text)")
@@ -342,7 +388,8 @@ def cmd_init(args):
 def cmd_add(args):
     if not args.title.strip():
         raise BrainError("the title is empty")
-    root = find_root()
+    root, docs_root = find_roots()
+    doc = checked_doc(args.doc) if args.doc is not None else None
     sandbox = os.environ.get("SANDBOX_NAME")
     with changing(root) as tasks:
         known = {t.get("id") for t in tasks} | archive_ids(os.path.join(root, ".brain"))
@@ -355,7 +402,11 @@ def cmd_add(args):
             task["needs"] = list(dict.fromkeys(args.needs))
         if args.note:
             task["note"] = args.note
+        if doc:
+            task["doc"] = doc
         tasks.append(task)
+    if doc:
+        warn_missing_doc(doc, docs_root)
     print(task_id)
 
 
@@ -374,6 +425,17 @@ def cmd_move(args, state=None):
     print(f"{args.id} {state}")
 
 
+def cmd_doc(args):
+    root, docs_root = find_roots()
+    doc = checked_doc(args.path)
+    with changing(root) as tasks:
+        task = get(tasks, args.id)
+        task["doc"] = doc
+        task["updated"] = stamp()
+    warn_missing_doc(doc, docs_root)
+    print(f"{args.id} doc {doc}")
+
+
 def cmd_ls(args):
     root = find_root()
     tasks = load_tasks(os.path.join(root, ".brain", "tasks.json"), missing_ok=True)
@@ -384,7 +446,7 @@ def cmd_ls(args):
             continue
         print(state)
         for t in group:
-            extra = ""
+            extra = f"  {t['doc']}" if t.get("doc") else ""
             if t.get("waiting_on"):
                 extra += f"  (on {t['waiting_on']})"
             if t.get("needs"):
@@ -555,6 +617,8 @@ def check(root, docs_root=None):
             for key in ("note", "doc"):
                 if key in t and not isinstance(t[key], str):
                     bad(key, "must be a string")
+            if isinstance(t.get("doc"), str) and doc_problem(t["doc"]):
+                bad("doc", doc_problem(t["doc"]))
 
     root, links = docs_root, doc_links
     docs = os.path.join(docs_root, ".brain", "docs")
@@ -604,7 +668,12 @@ def main(argv=None):
     s.add_argument("title")
     s.add_argument("--note")
     s.add_argument("--needs", nargs="+", metavar="ID")
+    s.add_argument("--doc", metavar="PATH", help="its docs section, like docs/x.html#y")
     s.set_defaults(run=cmd_add)
+    s = sub.add_parser("doc", help="set or change a task's docs section")
+    s.add_argument("id")
+    s.add_argument("path", help="relative to .brain/, like docs/x.html#y")
+    s.set_defaults(run=cmd_doc)
     for name, state in (("start", "doing"), ("done", "done")):
         s = sub.add_parser(name, help=f"move a task to {state}")
         s.add_argument("id")

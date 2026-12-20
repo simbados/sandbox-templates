@@ -287,11 +287,14 @@ It keeps a project's tasks and docs in `.brain/` at the project root:
 ```
 
 - `brain init [--name N] [--summary S]` creates it; `.brain/.gitignore` keeps tasks out of git.
-- `brain add TITLE [--note N] [--needs ID...]` adds a task to inbox and prints its id. `by` is
-  `agent@$SANDBOX_NAME`, or `me` outside a sandbox.
+- `brain add TITLE [--note N] [--needs ID...] [--doc PATH]` adds a task to inbox and prints its
+  id. `by` is `agent@$SANDBOX_NAME`, or `me` outside a sandbox.
+- `brain doc ID PATH` sets or changes the docs section a task belongs to. `PATH` is relative to
+  `.brain/`, like `docs/week-1.html#notes`: it must start with `docs/`, with no `..`, `://`,
+  spaces or hidden segments. A missing file only warns; the board shows `doc` as a link.
 - `brain move ID STATE`, `start ID`, `wait ID --on X`, `done ID` move it through
   inbox, next, doing, waiting and done.
-- `brain ls [--all]` lists open tasks by state.
+- `brain ls [--all]` lists open tasks by state, each with its doc.
 - `brain check [--json] [PATH]` validates `.brain/` (exit 1 on errors) and only reads, so it
   works on a read-only mount. `--json` prints `{"ok": bool, "errors": [{"file", "task",
   "field", "message"}]}`; `task` and `field` are `null` when they don't apply.
