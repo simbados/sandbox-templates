@@ -96,13 +96,19 @@ test ! -s "$tmp/calls"
 : > "$tmp/calls"
 bin/sbx-up -y claude,antigravity "$tmp/fresh"
 grep -q '^run --name fresh-antigravity.claude --kit sbx/antigravity-mixin[^ ]* --kit sbx/claude-mixin[^ ]* .* -- -l$' "$tmp/calls"
-! grep -q codex "$tmp/calls"
+if grep -q codex "$tmp/calls"; then echo "codex installed for claude,antigravity" >&2; exit 1; fi
 : > "$tmp/calls"
 bin/sbx-up -y antigravity.claude claude "$tmp/fresh"
 grep -q '^run --name fresh-antigravity.claude .* -- -lc claude' "$tmp/calls"
 : > "$tmp/calls"
 bin/sbx-up -y sealed claude,antigravity
 grep -q '^run --name sealed-antigravity.claude --rm ' "$tmp/calls"
+# A ./claude directory is no PATH for sealed, so the agent still starts.
+mkdir -p "$tmp/fresh/claude"
+: > "$tmp/calls"
+(cd "$tmp/fresh" && "$root/bin/sbx-up" -y sealed claude,antigravity claude)
+grep -q '^run --name sealed-antigravity.claude --rm .* -- -lc claude' "$tmp/calls"
+rmdir "$tmp/fresh/claude"
 refuse claude,nope "$tmp/fresh"
 grep -q 'no agent nope' "$tmp/error"
 refuse claude,claude "$tmp/fresh"

@@ -345,6 +345,7 @@ add_terminal() {
 all_agent() {
   local agent launch
   case "$1" in all|*.*) ;; *) return 0 ;; esac
+  is_flavor "$1" || return 0  # add_terminal reports an unknown flavor itself
   while IFS= read -r agent; do
     launch="$(agent_launch "$agent")"
     [ -n "$launch" ] || continue
@@ -803,11 +804,15 @@ esac
 
 # all AGENT (or an agent list, then AGENT): that sandbox, started with the agent instead of bash.
 ALL_AGENT=""
+# The list is read into a variable first: `| grep -q` can end the pipe early, and with pipefail
+# the SIGPIPE would read as "not an agent".
+FLAVOR_AGENTS="$(flavor_agents "$FLAVOR")"
 if [ $# -gt 0 ] && { [ "$FLAVOR" = all ] || [[ $FLAVOR == *.* ]]; } &&
-   flavor_agents "$FLAVOR" | grep -qxF -- "$1"; then
-  # `all claude` with a ./claude directory and no PATH after it could mean either.
-  if [ -d "$1" ] && { [ $# -eq 1 ] || [ "$2" = "--" ]; }; then
-    echo "sbx-up: $1 is an agent and a directory here: \`all $1 .\` starts the agent, \`all ./$1\` mounts the directory" >&2
+   grep -qxF -- "$1" <<<"$FLAVOR_AGENTS"; then
+  # `all claude` with a ./claude directory and no PATH after it could mean either; sealed takes
+  # no PATH.
+  if [ -z "$SEALED" ] && [ -d "$1" ] && { [ $# -eq 1 ] || [ "$2" = "--" ]; }; then
+    echo "sbx-up: $1 is an agent and a directory here: \`$FLAVOR $1 .\` starts the agent, \`$FLAVOR ./$1\` mounts the directory" >&2
     exit 2
   fi
   ALL_AGENT="$1"
