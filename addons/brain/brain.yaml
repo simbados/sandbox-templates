@@ -1,0 +1,20 @@
+# syntax=docker/sandbox-kit:3
+#
+# brain add-on for sbx-up (github.com/simbados/sandbox-templates): the `brain` command, which keeps
+# a project's tasks and docs in .brain/, and the brain skill that tells agents to use it. Not part
+# of shell-base; add it with `sbx-up claude +brain` or the add-on config (see the README).
+# Built from brain.dockerfile, a files-only layer on top of shell-base.
+schemaVersion: "3"
+kind: mixin
+displayName: brain (project tasks and docs)
+description: >-
+  The brain command and skill: a project's tasks and docs in .brain/, written only through the
+  tool, so a hub sandbox can read and check every project.
+sourceUrl: https://github.com/simbados/sandbox-templates
+capabilities:
+  # The skill for Claude and Codex (sbx exposes it in each agent's skills directory). agy gets
+  # it through shell-base's agy-skills directory, see brain.dockerfile.
+  - type: com.docker.sandbox/agent-skill@1
+    optional: true
+    config:
+      path: /usr/share/brain/skills/brain

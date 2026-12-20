@@ -1,0 +1,303 @@
+"""Tests for addons/brain/brain. Run: python3 -m unittest discover -s addons/brain/tests"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+BRAIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "brain")
+
+
+class BrainTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = os.path.join(self.tmp, "shop")
+        os.mkdir(self.root)
+        self.env = {k: v for k, v in os.environ.items() if k not in ("SANDBOX_NAME", "BRAIN_NOW")}
+        self.env["GIT_CEILING_DIRECTORIES"] = self.tmp
+        self.env["HOME"] = self.tmp
+
+    # run("add", "Fix it")  =>  CompletedProcess; check=True fails the test on a non-zero exit.
+    def run_brain(self, *args, cwd=None, check=True, **env):
+        out = subprocess.run([sys.executable, BRAIN, *args], cwd=cwd or self.root,
+                             env={**self.env, **env}, capture_output=True, text=True)
+        if check and out.returncode != 0:
+            self.fail(f"brain {' '.join(args)} failed: {out.stderr}{out.stdout}")
+        return out
+
+    def tasks(self, root=None):
+        with open(os.path.join(root or self.root, ".brain", "tasks.json")) as f:
+            return json.load(f)["tasks"]
+
+    def write_tasks(self, tasks, name="tasks.json"):
+        path = os.path.join(self.root, ".brain", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"schema": 1, "tasks": tasks}, f)
+
+    def check_json(self, *args):
+        out = self.run_brain("check", "--json", *args, check=False)
+        return out.returncode, json.loads(out.stdout)
+
+    def task(self, task_id, state="next", **extra):
+        t = {"id": task_id, "title": "x", "state": state, "by": "me",
+             "created": "2026-12-01T10:00Z", "updated": "2026-12-01T10:00Z"}
+        t.update(extra)
+        return t
+
+    # ------------------------------------------------------------ init
+
+    def test_init(self):
+        self.run_brain("init", "--summary", "A shop")
+        brain = os.path.join(self.root, ".brain")
+        with open(os.path.join(brain, "project.json")) as f:
+            self.assertEqual(json.load(f), {"schema": 1, "name": "shop", "summary": "A shop"})
+        self.assertEqual(self.tasks(), [])
+        with open(os.path.join(brain, "docs", "index.html")) as f:
+            page = f.read()
+        self.assertIn("prefers-color-scheme: dark", page)
+        with open(os.path.join(brain, ".gitignore")) as f:
+            self.assertIn("tasks.json", f.read())
+        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
+        out = self.run_brain("init", check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("exists", out.stderr)
+        self.assertEqual([n for n in os.listdir(self.root) if n.startswith(".brain-tmp")], [])
+
+    def test_init_name(self):
+        self.run_brain("init", "--name", "Shop <3")
+        with open(os.path.join(self.root, ".brain", "project.json")) as f:
+            self.assertEqual(json.load(f)["name"], "Shop <3")
+        with open(os.path.join(self.root, ".brain", "docs", "index.html")) as f:
+            self.assertIn("Shop &lt;3", f.read())
+
+    # ------------------------------------------------------------ add and states
+
+    def test_add_by_environment(self):
+        self.run_brain("init")
+        a = self.run_brain("add", "Mine").stdout.strip()
+        b = self.run_brain("add", "Theirs", "--note", "n", SANDBOX_NAME="shop-claude").stdout.strip()
+        ta, tb = self.tasks()
+        self.assertRegex(a, r"^t-[0-9a-f]{4}$")
+        self.assertEqual((ta["id"], ta["by"], ta["state"]), (a, "me", "inbox"))
+        self.assertEqual((tb["id"], tb["by"], tb["state"], tb["note"]),
+                         (b, "agent@shop-claude", "inbox", "n"))
+        self.assertNotIn("needs", ta)
+        self.assertRegex(ta["created"], r"^\d{4}-\d\d-\d\dT\d\d:\d\dZ$")
+
+    def test_needs(self):
+        self.run_brain("init")
+        a = self.run_brain("add", "A").stdout.strip()
+        self.run_brain("add", "B", "--needs", a)
+        self.assertEqual(self.tasks()[1]["needs"], [a])
+        out = self.run_brain("add", "C", "--needs", "t-0000", check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("no task t-0000", out.stderr)
+        self.assertEqual(len(self.tasks()), 2)
+        self.write_tasks([self.task("t-aaaa", needs=["t-aaaa"])])
+        rc, out = self.check_json()
+        self.assertEqual(rc, 1)
+        self.assertEqual(out["errors"][0]["field"], "needs")
+
+    def test_states(self):
+        self.run_brain("init")
+        a = self.run_brain("add", "A").stdout.strip()
+        b = self.run_brain("add", "B").stdout.strip()
+        self.run_brain("move", a, "next")
+        self.assertEqual(self.tasks()[0]["state"], "next")
+        self.run_brain("start", a)
+        self.assertEqual(self.tasks()[0]["state"], "doing")
+        self.run_brain("wait", a, "--on", b)
+        self.assertEqual(self.tasks()[0]["waiting_on"], b)
+        self.run_brain("wait", a, "--on", "the supplier")
+        self.assertEqual(self.tasks()[0]["waiting_on"], "the supplier")
+        self.assertEqual(self.run_brain("wait", a, "--on", "t-9999", check=False).returncode, 1)
+        self.assertEqual(self.run_brain("move", a, "waiting", check=False).returncode, 1)
+        self.assertEqual(self.run_brain("move", a, "next", "--on", "x", check=False).returncode, 1)
+        self.run_brain("done", a)
+        t = self.tasks()[0]
+        self.assertEqual(t["state"], "done")
+        self.assertNotIn("waiting_on", t)
+        self.assertEqual(t["done"], t["updated"])
+        self.run_brain("move", a, "doing")
+        self.assertNotIn("done", self.tasks()[0])
+        out = self.run_brain("start", "t-0000", check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("no open task", out.stderr)
+        self.assertEqual(self.check_json()[0], 0)
+
+    def test_ls_and_subfolder(self):
+        self.run_brain("init")
+        a = self.run_brain("add", "Alpha").stdout.strip()
+        self.run_brain("add", "Beta")
+        self.run_brain("done", a)
+        sub = os.path.join(self.root, "src", "deep")
+        os.makedirs(sub)
+        out = self.run_brain("ls", cwd=sub).stdout
+        self.assertIn("inbox\n", out)
+        self.assertIn("Beta", out)
+        self.assertNotIn("Alpha", out)
+        self.assertIn("Alpha", self.run_brain("ls", "--all", cwd=sub).stdout)
+
+    def test_no_brain(self):
+        out = self.run_brain("add", "x", check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("no .brain/", out.stderr)
+        rc, data = self.check_json(self.root)
+        self.assertEqual(rc, 1)
+        self.assertEqual(data["errors"][0]["file"], ".brain")
+
+    # ------------------------------------------------------------ archive
+
+    def test_archive_at_48_hours(self):
+        self.run_brain("init")
+        self.write_tasks([self.task("t-aaaa", "done", done="2026-11-30T10:00Z"),
+                          self.task("t-bbbb", needs=["t-aaaa"])])
+        self.run_brain("add", "x", BRAIN_NOW="2026-12-02T10:00Z")  # exactly 48 hours: stays
+        self.assertIn("t-aaaa", [t["id"] for t in self.tasks()])
+        self.run_brain("add", "y", BRAIN_NOW="2026-12-02T10:01Z")  # one minute later: archived
+        self.assertNotIn("t-aaaa", [t["id"] for t in self.tasks()])
+        with open(os.path.join(self.root, ".brain", "archive", "2026-11.json")) as f:
+            self.assertEqual([t["id"] for t in json.load(f)["tasks"]], ["t-aaaa"])
+        # needs may point at an archived task, for check and for add
+        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
+        self.run_brain("add", "z", "--needs", "t-aaaa")
+        self.assertEqual(self.run_brain("start", "t-aaaa", check=False).returncode, 1)
+
+    def test_archive_duplicate_is_cleaned(self):
+        self.run_brain("init")
+        done = self.task("t-aaaa", "done", done="2026-11-01T10:00Z")
+        self.write_tasks([done])
+        self.write_tasks([done], "archive/2026-11.json")
+        self.assertEqual(self.check_json()[0], 0)  # a crash between the two writes is fine
+        self.run_brain("add", "x")
+        self.assertEqual(len(self.tasks()), 1)
+        with open(os.path.join(self.root, ".brain", "archive", "2026-11.json")) as f:
+            self.assertEqual(len(json.load(f)["tasks"]), 1)
+
+    # ------------------------------------------------------------ concurrency
+
+    def test_concurrent_writers(self):
+        self.run_brain("init")
+        procs = [subprocess.Popen(
+            [sys.executable, "-c",
+             "import subprocess, sys\n"
+             f"for i in range(5): subprocess.run([sys.executable, {BRAIN!r}, 'add', 'w{w}-%d' % i],"
+             " check=True, capture_output=True)"],
+            cwd=self.root, env=self.env) for w in range(8)]
+        self.assertEqual([p.wait() for p in procs], [0] * 8)
+        tasks = self.tasks()
+        self.assertEqual(len(tasks), 40)
+        self.assertEqual(len({t["id"] for t in tasks}), 40)
+        self.assertEqual([n for n in os.listdir(os.path.join(self.root, ".brain"))
+                          if n.startswith(".tmp-")], [])
+
+    # ------------------------------------------------------------ check
+
+    def test_check_errors(self):
+        self.run_brain("init")
+        self.write_tasks([self.task("t-aaaa", colour="red"), self.task("t-aaaa", state="later")])
+        rc, out = self.check_json()
+        self.assertEqual(rc, 1)
+        self.assertFalse(out["ok"])
+        for e in out["errors"]:
+            self.assertEqual(set(e), {"file", "task", "field", "message"})
+            self.assertEqual(e["file"], ".brain/tasks.json")
+        fields = {(e["task"], e["field"]) for e in out["errors"]}
+        self.assertIn(("t-aaaa", "colour"), fields)
+        self.assertIn(("t-aaaa", "state"), fields)
+        self.assertIn(("t-aaaa", "id"), fields)  # used twice
+        plain = self.run_brain("check", check=False)
+        self.assertEqual(plain.returncode, 1)
+        self.assertIn(".brain/tasks.json: t-aaaa colour: unknown field", plain.stdout)
+
+    def test_check_broken_files(self):
+        self.run_brain("init")
+        brain = os.path.join(self.root, ".brain")
+        with open(os.path.join(brain, "tasks.json"), "w") as f:
+            f.write('{"schema": 1, "tasks": [')
+        with open(os.path.join(brain, "project.json"), "w") as f:
+            json.dump({"schema": 2, "name": "", "extra": 1}, f)
+        os.remove(os.path.join(brain, "docs", "index.html"))
+        os.makedirs(os.path.join(brain, "archive"))
+        with open(os.path.join(brain, "archive", "old.json"), "w") as f:
+            f.write("{}")
+        rc, out = self.check_json()
+        self.assertEqual(rc, 1)
+        got = {(e["file"], e["field"]) for e in out["errors"]}
+        self.assertEqual(got, {
+            (".brain/tasks.json", None), (".brain/project.json", "schema"),
+            (".brain/project.json", "name"), (".brain/project.json", "summary"),
+            (".brain/project.json", "extra"), (".brain/docs/index.html", None),
+            (".brain/archive/old.json", None)})
+        # a write refuses a broken tasks.json instead of replacing it
+        out = self.run_brain("add", "x", check=False)
+        self.assertEqual(out.returncode, 1)
+        with open(os.path.join(brain, "tasks.json")) as f:
+            self.assertEqual(f.read(), '{"schema": 1, "tasks": [')
+
+    def test_check_docs(self):
+        self.run_brain("init")
+        docs = os.path.join(self.root, ".brain", "docs")
+        with open(os.path.join(docs, "page.html"), "w") as f:
+            f.write('<a href="https://example.invalid/">fine, a link</a>\n'
+                    '<img src="https://example.invalid/x.png">\n'
+                    '<link rel="stylesheet" href="//example.invalid/s.css">\n'
+                    '<style>body { background: url("http://example.invalid/b.png") }</style>\n'
+                    '<img src="local.png">\n')
+        os.symlink("/etc/passwd", os.path.join(docs, "secret.html"))
+        rc, out = self.check_json()
+        self.assertEqual(rc, 1)
+        msgs = sorted((e["file"], e["message"]) for e in out["errors"])
+        self.assertEqual(msgs, [
+            (".brain/docs/page.html", "line 2 loads an external resource"),
+            (".brain/docs/page.html", "line 3 loads an external resource"),
+            (".brain/docs/page.html", "line 4 loads an external resource"),
+            (".brain/docs/secret.html", "is a symlink")])
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores file modes")
+    def test_read_only(self):
+        self.run_brain("init")
+        self.run_brain("add", "x")
+        for folder, dirs, files in os.walk(self.root):
+            os.chmod(folder, 0o555)
+        self.addCleanup(lambda: [os.chmod(d, 0o755) for d, _, _ in os.walk(self.root)])
+        self.assertEqual(self.check_json(self.root), (0, {"ok": True, "errors": []}))
+        self.assertIn("x", self.run_brain("ls").stdout)
+
+    # ------------------------------------------------------------ git worktrees
+
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                        "-c", "init.defaultBranch=main", *args], cwd=cwd or self.root,
+                       env=self.env, check=True, capture_output=True)
+
+    def test_worktree_shares_tasks(self):
+        self.git("init", "-q")
+        self.run_brain("init")
+        self.git("add", ".")
+        self.git("commit", "-qm", "brain")
+        wt = os.path.join(self.root, ".worktrees", "feat")
+        self.git("worktree", "add", "-q", "-b", "feat", wt)
+        self.assertTrue(os.path.isfile(os.path.join(wt, ".brain", "project.json")))
+        self.assertFalse(os.path.exists(os.path.join(wt, ".brain", "tasks.json")))
+        self.run_brain("add", "from main")
+        self.run_brain("add", "from worktree", cwd=wt)
+        self.assertEqual([t["title"] for t in self.tasks()], ["from main", "from worktree"])
+        out = self.run_brain("init", cwd=wt, check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("main checkout", out.stderr)
+        # main checkout gone: refuse, never start a second list in the worktree
+        moved = os.path.join(self.tmp, "elsewhere")
+        os.rename(self.root, moved)
+        out = self.run_brain("add", "lost", cwd=os.path.join(moved, ".worktrees", "feat"),
+                             check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("main checkout", out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
