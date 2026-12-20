@@ -16,6 +16,6 @@ minimum_release_age = "7d"
 self_update.minimum_release_age = "3d"
 
 [tools]
-node = "26.15.0"  # LTS; exact like the others, see renovate.json for why
+node = "26.15.1"  # LTS; exact like the others, see renovate.json for why
 # uv and Python come with the base image (sbx/shell), updated with it.
 helix = "25.07.1" # editor for reviewing (aqua:helix-editor/helix); no published checksums/attestations, so mise.lock's sha256 is the only pin
