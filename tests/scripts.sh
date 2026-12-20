@@ -242,6 +242,15 @@ test "$(recorded_mounts hub-shell)" = "-m $p/notes:ro -m $p/lib:rw "
 eval "set -- $(recorded_mounts hub-shell)"
 test "$#" = 4 && test "$2" = "$p/notes:ro" && test "$4" = "$p/lib:rw"
 test -z "$(recorded_mounts none-shell)"
+# Characters the shell would act on survive the eval: quote, $, ;, glob, backslash.
+odd="$tmp/p/it's\$HOME;*\\x"
+mkdir -p "$odd"
+odd=$(cd -P "$odd" && pwd)
+: > "$tmp/calls"
+bin/sbx-up -y -m "$odd" shell "$tmp/p/hub2"
+grep -qF " $odd:ro -- -l" "$tmp/calls"
+eval "set -- $(recorded_mounts hub2-shell)"
+test "$#" = 2 && test "$2" = "$odd:ro"
 # The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
 printf 'n\n' | python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
   bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" > "$tmp/prompt" 2>&1 || true
