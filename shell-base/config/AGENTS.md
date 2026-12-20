@@ -23,6 +23,7 @@ Adds to the notes sbx loads; where they differ, this file wins.
 
 ## Git
 
+- Never commit directly to `main`. Work in a git worktree on a new branch: `git fetch origin && git worktree add -b <branch> .worktrees/<name> origin/main` (from `HEAD` if there is no remote). Use a flat `<name>` without slashes (e.g. `feat-shortcuts` for `feat/shortcuts`), so removing the worktree leaves no empty parent directory.
 - Commit each verified step yourself, as `[type] summary` (lowercase, imperative; `feat`, `fix`, `chore`, `refactor`, `docs`, `test`), plus a body on why if needed. Commits stay unsigned.
 - When a feature is done and verified, push its branch to the project's existing remote and open a pull request there. No remote: don't push. Never push to `main`, push to any other repository, create a repository or add a remote.
 - On GitHub push with `gh-push-verified` (GitHub-signed commits), elsewhere with `git push`.
