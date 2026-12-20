@@ -235,6 +235,13 @@ COPY --chown=agent:agent --chmod=0755 config/git/gh-push-verified /home/agent/.l
 # CLAUDE.md), which is why both files must land in the same directory.
 COPY --chown=agent:agent config/CLAUDE.md config/AGENTS.md /home/agent/.claude/
 
+# Claude Code's managed settings: the highest-priority settings file, which user and project
+# settings can't override, root-owned so the agent can't edit it without sudo. Its deny rules
+# block publishing claude.ai artifacts (the claude-artifacts connector and the built-in Artifact
+# tools): a sandbox's work must not leave it as a page on claude.ai. Deny rules also hold in
+# bypassPermissions mode.
+COPY config/claude/managed-settings.json /etc/claude-code/managed-settings.json
+
 # The same guidance for Codex, which reads ~/.codex/AGENTS.md and has no import syntax, so it gets
 # a copy. codex-mixin adds its own context to that file (agent-context), as claude-mixin does to
 # ~/.claude/CLAUDE.md, where sbx keeps the file's own content and adds a marked block.

@@ -9,7 +9,7 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
 - `shell-base/`: v3 workload kit. Docker's hardened Debian 13 sandbox
   ([`sbx/shell`](https://hub.docker.com/r/sbx/shell)) with Docker, fish,
   mise (node, helix), supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, the shared agent guidance
-  (`shell-base/config/AGENTS.md`), a default helix config (`shell-base/config/helix/`), the agent skills (`shell-base/skills/`)
+  (`shell-base/config/AGENTS.md`), a default helix config (`shell-base/config/helix/`), Claude Code managed settings that block claude.ai artifacts (`shell-base/config/claude/`), the agent skills (`shell-base/skills/`)
   and a base network allow list. sbx builds it from this directory.
   Project-specific tools such as pnpm or uv go in the project's `.sbx-kits/`.
 - `agents/`: one `<agent>.ref` per coding agent: Docker's mixin for it, pinned by digest, and a
