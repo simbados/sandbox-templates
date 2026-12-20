@@ -93,9 +93,9 @@ class BrainTest(unittest.TestCase):
         a = self.run_brain("add", "A").stdout.strip()
         self.run_brain("add", "B", "--needs", a)
         self.assertEqual(self.tasks()[1]["needs"], [a])
-        out = self.run_brain("add", "C", "--needs", "t-0000", check=False)
+        out = self.run_brain("add", "C", "--needs", "t-0000000000", check=False)
         self.assertEqual(out.returncode, 1)
-        self.assertIn("no task t-0000", out.stderr)
+        self.assertIn("no task t-0000000000", out.stderr)
         self.assertEqual(len(self.tasks()), 2)
         self.write_tasks([self.task("t-aaaa", needs=["t-aaaa"])])
         rc, out = self.check_json()
@@ -114,7 +114,7 @@ class BrainTest(unittest.TestCase):
         self.assertEqual(self.tasks()[0]["waiting_on"], b)
         self.run_brain("wait", a, "--on", "the supplier")
         self.assertEqual(self.tasks()[0]["waiting_on"], "the supplier")
-        self.assertEqual(self.run_brain("wait", a, "--on", "t-9999", check=False).returncode, 1)
+        self.assertEqual(self.run_brain("wait", a, "--on", "t-9999999999", check=False).returncode, 1)
         self.assertEqual(self.run_brain("move", a, "waiting", check=False).returncode, 1)
         self.assertEqual(self.run_brain("move", a, "next", "--on", "x", check=False).returncode, 1)
         self.run_brain("done", a)
@@ -124,7 +124,7 @@ class BrainTest(unittest.TestCase):
         self.assertEqual(t["done"], t["updated"])
         self.run_brain("move", a, "doing")
         self.assertNotIn("done", self.tasks()[0])
-        out = self.run_brain("start", "t-0000", check=False)
+        out = self.run_brain("start", "t-0000000000", check=False)
         self.assertEqual(out.returncode, 1)
         self.assertIn("no open task", out.stderr)
         self.assertEqual(self.check_json()[0], 0)
@@ -267,6 +267,58 @@ class BrainTest(unittest.TestCase):
         self.addCleanup(lambda: [os.chmod(d, 0o755) for d, _, _ in os.walk(self.root)])
         self.assertEqual(self.check_json(self.root), (0, {"ok": True, "errors": []}))
         self.assertIn("x", self.run_brain("ls").stdout)
+
+    # ------------------------------------------------------------ review findings
+
+    def test_symlinked_brain_is_refused(self):
+        other = os.path.join(self.tmp, "other")
+        os.mkdir(other)
+        self.run_brain("init", cwd=other)
+        os.symlink(os.path.join(other, ".brain"), os.path.join(self.root, ".brain"))
+        self.assertEqual(self.run_brain("add", "x", check=False).returncode, 1)
+        self.assertEqual(self.tasks(other), [])
+        self.assertEqual(self.check_json(self.root)[0], 1)
+
+    def test_check_odd_values(self):
+        self.run_brain("init")
+        with open(os.path.join(self.root, ".brain", "project.json"), "w") as f:
+            f.write("null")
+        self.write_tasks([self.task(["t-aaaa"]), self.task("t-bbbb", "done", done="2026-02-31T10:00Z")])
+        rc, out = self.check_json()
+        self.assertEqual(rc, 1)
+        got = {(e["file"], e["field"]) for e in out["errors"]}
+        self.assertIn((".brain/project.json", None), got)
+        self.assertIn((".brain/tasks.json", "id"), got)
+        self.assertIn((".brain/tasks.json", "done"), got)
+        self.write_tasks([self.task("t-bbbb", "done", done="2026-02-31T10:00Z")])
+        self.run_brain("add", "still works")
+
+    def test_blank_waiting_reason(self):
+        self.run_brain("init")
+        a = self.run_brain("add", "A").stdout.strip()
+        self.assertEqual(self.run_brain("wait", a, "--on", " ", check=False).returncode, 1)
+
+    def test_archived_duplicate_cannot_reopen(self):
+        self.run_brain("init")
+        done = self.task("t-aaaa", "done", done="2026-11-01T10:00Z")
+        self.write_tasks([done])
+        self.write_tasks([done], "archive/2026-11.json")
+        self.assertEqual(self.run_brain("move", "t-aaaa", "next", check=False).returncode, 1)
+
+    def test_worktree_check_uses_branch_docs(self):
+        self.git("init", "-q")
+        self.run_brain("init")
+        self.git("add", ".")
+        self.git("commit", "-qm", "brain")
+        wt = os.path.join(self.root, ".worktrees", "feat")
+        self.git("worktree", "add", "-q", "-b", "feat", wt)
+        with open(os.path.join(wt, ".brain", "docs", "index.html"), "a") as f:
+            f.write('<img src="https://example.invalid/x.png">\n')
+        out = self.run_brain("check", "--json", cwd=wt, check=False)
+        self.assertEqual(out.returncode, 1)
+        errors = json.loads(out.stdout)["errors"]
+        self.assertEqual([e["file"] for e in errors], [".brain/docs/index.html"])
+        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
 
     # ------------------------------------------------------------ git worktrees
 

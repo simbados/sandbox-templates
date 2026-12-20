@@ -65,6 +65,16 @@ def parse_time(text):
     return dt.datetime.strptime(text, TIME_FMT).replace(tzinfo=dt.timezone.utc)
 
 
+def valid_time(text):
+    if not (isinstance(text, str) and TIME_RE.match(text)):
+        return False
+    try:
+        parse_time(text)
+    except ValueError:
+        return False
+    return True
+
+
 def stamp():
     return now().strftime(TIME_FMT)
 
@@ -91,30 +101,42 @@ def git_main(start):
     return main, top
 
 
-def find_root(start=None):
-    """The project folder whose .brain/ holds the tasks.
-    In git: the main checkout, also from a worktree. Outside git: the nearest folder with .brain/,
-    walking up like git does. A worktree whose main checkout git can't reach is an error, so it
-    never starts a second task list.
+def find_roots(start=None, walk=True):
+    """(tasks root, docs root): the project folder whose .brain/ holds the tasks, and the one
+    whose .brain/docs/ you are working on. They differ only in a git worktree:
+    find_roots("/p/shop/.worktrees/feat")  =>  ("/p/shop", "/p/shop/.worktrees/feat")
+    In git the tasks are the main checkout's. Outside git: the nearest folder with .brain/, walking
+    up like git does (only start itself with walk=False). A worktree whose main checkout git can't
+    reach is an error, so it never starts a second task list.
     """
     start = os.path.realpath(start or os.getcwd())
-    main, _ = git_main(start)
+    main, top = git_main(start)
     if main:
-        root = main
+        root, here = main, top
     else:
         root = start
         while True:
             if os.path.isfile(os.path.join(root, ".git")):
                 raise BrainError(f"{root} is a git worktree, but git can't reach its main checkout")
-            if os.path.isdir(os.path.join(root, ".brain")):
+            if os.path.isdir(os.path.join(root, ".brain")) or not walk:
                 break
             parent = os.path.dirname(root)
             if parent == root:
                 raise BrainError("no .brain/ found here or above (brain init creates one)")
             root = parent
-    if not os.path.isdir(os.path.join(root, ".brain")):
+        here = root
+    brain = os.path.join(root, ".brain")
+    if os.path.islink(brain) or os.path.islink(os.path.join(brain, "archive")):
+        raise BrainError(f"{brain} or its archive/ is a symlink; refusing to use it")
+    if not os.path.isdir(brain):
         raise BrainError(f"no .brain/ in {root} (brain init there creates one)")
-    return root
+    if here != root and not os.path.isdir(os.path.join(here, ".brain")):
+        here = root
+    return root, here
+
+
+def find_root(start=None):
+    return find_roots(start)[0]
 
 
 # ---------------------------------------------------------------- reading and writing
@@ -181,8 +203,7 @@ def archive_old(brain, tasks):
     keep, months = [], {}
     for t in tasks:
         done = t.get("done")
-        if (t.get("state") == "done" and isinstance(done, str) and TIME_RE.match(done)
-                and parse_time(done) < cutoff):
+        if t.get("state") == "done" and valid_time(done) and parse_time(done) < cutoff:
             months.setdefault(t["done"][:7], []).append(t)
         else:
             keep.append(t)
@@ -201,11 +222,13 @@ def changing(root):
     with changing(root) as tasks: tasks.append({...})
     """
     brain = os.path.join(root, ".brain")
-    fd = os.open(os.path.join(brain, ".lock"), os.O_RDWR | os.O_CREAT, 0o644)
+    fd = os.open(os.path.join(brain, ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         path = os.path.join(brain, "tasks.json")
         tasks = load_tasks(path, missing_ok=True)
+        archived = archive_ids(brain)
+        tasks[:] = [t for t in tasks if t.get("id") not in archived]
         yield tasks
         tasks[:] = archive_old(brain, tasks)
         write_json(path, {"schema": SCHEMA, "tasks": [tidy(t) for t in tasks]})
@@ -240,7 +263,7 @@ def check_refs(task_id, needs, waiting_on, known):
 
 
 def set_state(task, state, on=None):
-    if state == "waiting" and not on:
+    if state == "waiting" and not (on and on.strip()):
         raise BrainError("waiting needs --on (a task id or text)")
     task["state"] = state
     task["updated"] = stamp()
@@ -362,8 +385,9 @@ def cmd_ls(args):
 
 # ---------------------------------------------------------------- check
 
-def check(root):
+def check(root, docs_root=None):
     """Every problem in root/.brain/ as {"file", "task", "field", "message"}; [] when all is well.
+    The docs come from docs_root (default root): in a worktree, the branch's docs.
     check("/p/shop")  =>  [{"file": ".brain/tasks.json", "task": "t-7f3a", "field": "state",
                             "message": "unknown state 'later'"}]
     """
@@ -383,22 +407,24 @@ def check(root):
                 err(os.path.relpath(path, root), "is a symlink")
     links = {e["file"] for e in errors}
 
+    unread = object()
+
     def load(rel):
         if rel in links:
-            return None
+            return unread
         path = os.path.join(root, rel)
         if not os.path.exists(path):
             err(rel, "is missing")
-            return None
+            return unread
         try:
             with open(path, encoding="utf-8") as f:
                 return json.load(f)
         except (OSError, ValueError) as e:
             err(rel, f"is not valid JSON: {e}")
-            return None
+            return unread
 
     project = load(".brain/project.json")
-    if project is not None:
+    if project is not unread:
         if not isinstance(project, dict):
             err(".brain/project.json", "is not an object")
         else:
@@ -423,7 +449,7 @@ def check(root):
 
     tasks = {}
     for rel, data in files.items():
-        if data is None:
+        if data is unread:
             continue
         if not isinstance(data, dict):
             err(rel, "is not an object")
@@ -436,7 +462,8 @@ def check(root):
             err(rel, "must be a list", field="tasks")
             continue
         tasks[rel] = data["tasks"]
-    known = {t.get("id") for ts in tasks.values() for t in ts if isinstance(t, dict)}
+    known = {t.get("id") for ts in tasks.values() for t in ts
+             if isinstance(t, dict) and isinstance(t.get("id"), str)}
 
     for rel, ts in tasks.items():
         seen = set()
@@ -456,7 +483,8 @@ def check(root):
                     bad("id", "must look like t-7f3a")
                 elif t["id"] in seen:
                     bad("id", "is used twice")
-                seen.add(t.get("id"))
+                else:
+                    seen.add(t["id"])
             if "title" in t and not (isinstance(t["title"], str) and t["title"].strip()):
                 bad("title", "must be a non-empty string")
             state = t.get("state")
@@ -467,7 +495,7 @@ def check(root):
             if "by" in t and not (isinstance(t["by"], str) and BY_RE.match(t["by"])):
                 bad("by", "must be me or agent@<sandbox>")
             for key in ("created", "updated", "done"):
-                if key in t and not (isinstance(t[key], str) and TIME_RE.match(t[key])):
+                if key in t and not valid_time(t[key]):
                     bad(key, "must be UTC to the minute, like 2026-12-20T14:03Z")
             if (state == "done") != ("done" in t):
                 bad("done", "is set exactly when the state is done")
@@ -493,7 +521,17 @@ def check(root):
                 if key in t and not isinstance(t[key], str):
                     bad(key, "must be a string")
 
-    docs = os.path.join(brain, "docs")
+    docs_root = docs_root or root
+    if docs_root != root:
+        for folder, dirs, files in os.walk(os.path.join(docs_root, ".brain")):
+            for name in dirs + files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    rel = os.path.relpath(path, docs_root)
+                    links.add(rel)
+                    err(rel, "is a symlink")
+    root = docs_root
+    docs = os.path.join(docs_root, ".brain", "docs")
     if ".brain/docs/index.html" not in links and not os.path.isfile(os.path.join(docs, "index.html")):
         err(".brain/docs/index.html", "is missing")
     if os.path.isdir(docs) and ".brain/docs" not in links:
@@ -516,8 +554,7 @@ def check(root):
 
 
 def cmd_check(args):
-    root = os.path.realpath(args.path) if args.path else find_root()
-    errors = check(root)
+    errors = check(*find_roots(args.path, walk=not args.path))
     if args.json:
         print(json.dumps({"ok": not errors, "errors": errors}, indent=2))
     elif errors:
