@@ -3,7 +3,7 @@
 	name = simbados
 	email = 22945705+simbados@users.noreply.github.com
 
-# No signing key lives in the sandbox: commits stay unsigned and are signed on the host before push.
+# No signing key lives in the sandbox: commits stay unsigned (use gh-push-verified on GitHub).
 [commit]
 	gpgsign = false
 
