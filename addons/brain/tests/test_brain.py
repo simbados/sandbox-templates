@@ -247,7 +247,7 @@ class BrainTest(unittest.TestCase):
                     '<img src="https://example.invalid/x.png">\n'
                     '<link rel="stylesheet" href="//example.invalid/s.css">\n'
                     '<style>body { background: url("http://example.invalid/b.png") }</style>\n'
-                    '<img src="local.png">\n'
+                    '<img src="local.png" srcset=https://example.invalid/2x.png>\n'
                     '<link rel="icon"\n  href="https://example.invalid/i.png">\n'
                     '<script>let data = 1;\n// a comment\nimg.src = "a.png";</script>\n')
         os.symlink("/etc/passwd", os.path.join(docs, "secret.html"))
@@ -258,6 +258,7 @@ class BrainTest(unittest.TestCase):
             (".brain/docs/page.html", "line 2 loads an external resource"),
             (".brain/docs/page.html", "line 3 loads an external resource"),
             (".brain/docs/page.html", "line 4 loads an external resource"),
+            (".brain/docs/page.html", "line 5 loads an external resource"),
             (".brain/docs/page.html", "line 6 loads an external resource"),
             (".brain/docs/secret.html", "is a symlink")])
 
@@ -330,7 +331,7 @@ class BrainTest(unittest.TestCase):
         self.run_brain("add", "x")
         self.assertIn("t-aaaa", [t["id"] for t in self.tasks()])
         self.write_tasks([self.task("t-aaaa", "done", done="2026-12-19T10:00Z")])
-        self.run_brain("add", "y")
+        self.run_brain("add", "y", BRAIN_NOW="2026-12-20T10:00Z")
         self.assertIn("t-aaaa", [t["id"] for t in self.tasks()])
 
     def test_worktree_check_uses_branch_docs(self):

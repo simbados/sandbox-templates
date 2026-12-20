@@ -42,7 +42,7 @@ GITIGNORE = "tasks.json\narchive/\n.lock\n.tmp-*\n"
 EXT = r"""\s*["']?\s*(?:https?:)?//"""
 EXTERNAL = [
     re.compile(r"""<[^>]*\s(?:src|poster|data|action)\s*=""" + EXT, re.I),
-    re.compile(r"""<[^>]*\ssrcset\s*=\s*["'][^"'>]*(?:https?:)?//""", re.I),
+    re.compile(r"""<[^>]*\ssrcset\s*=\s*["']?[^"'>]*(?:https?:)?//""", re.I),
     re.compile(r"""<link\b[^>]*\bhref\s*=""" + EXT, re.I),
     re.compile(r"""url\(""" + EXT, re.I),
     re.compile(r"""@import\s+(?:url\()?""" + EXT, re.I),
@@ -405,9 +405,9 @@ def check(root, docs_root=None):
     def err(file, message, task=None, field=None):
         errors.append({"file": file, "task": task, "field": field, "message": message})
 
-    def symlinks(base):
+    def symlinks(base, only=None):
         """The .brain/ paths under base that are symlinks (reported), or None if .brain/ itself is
-        one or is missing (reported)."""
+        one or is missing (reported). only: just these top-level entries of .brain/."""
         brain = os.path.join(base, ".brain")
         if os.path.islink(brain) or not os.path.isdir(brain):
             err(".brain", f"no .brain/ folder in {base}" if not os.path.islink(brain)
@@ -415,6 +415,9 @@ def check(root, docs_root=None):
             return None
         found = set()
         for folder, dirs, files in os.walk(brain):
+            if only is not None and folder == brain:
+                dirs[:] = [d for d in dirs if d in only]
+                files = [f for f in files if f in only]
             for name in dirs + files:
                 path = os.path.join(folder, name)
                 if os.path.islink(path):
@@ -443,7 +446,7 @@ def check(root, docs_root=None):
     # Tasks come from root. project.json and docs/ are committed, so in a worktree (docs_root)
     # the branch's copies are checked.
     docs_root = docs_root or root
-    links = symlinks(root)
+    links = symlinks(root, None if docs_root == root else {"tasks.json", "archive"})
     if links is None:
         return errors
     doc_links = links if docs_root == root else symlinks(docs_root)
@@ -467,7 +470,12 @@ def check(root, docs_root=None):
     files = {".brain/tasks.json": load(root, links, ".brain/tasks.json", missing_ok=True)}
     archive = os.path.join(brain, "archive")
     if os.path.isdir(archive) and ".brain/archive" not in links:
-        for name in sorted(os.listdir(archive)):
+        try:
+            names = sorted(os.listdir(archive))
+        except OSError as e:
+            err(".brain/archive", f"cannot be read: {e}")
+            names = []
+        for name in names:
             rel = f".brain/archive/{name}"
             if not ARCHIVE_RE.match(name):
                 err(rel, "archive files are named YYYY-MM.json")
