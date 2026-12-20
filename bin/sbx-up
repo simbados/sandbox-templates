@@ -12,7 +12,10 @@
 #   sbx-up [-n] [-r] [-y] all [AGENT] [+ADDON...] [PATH] [-- ARGS...]  ... + every agent in agents/, opens bash
 #                                            with all of them installed (sandbox <project>-all), or
 #                                            starts AGENT in it (`sbx-up all claude`)
-#   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT [+ADDON...] [-- ARGS...]
+#   sbx-up [-n] [-r] [-y] AGENT,AGENT[,...] [AGENT] [+ADDON...] [PATH] [-- ARGS...]  like all, with
+#                                            only these agents (`sbx-up claude,antigravity` =>
+#                                            sandbox <project>-antigravity.claude)
+#   sbx-up [-n] [-r] [-y] sealed [-k] [-c NAME] shell|all|AGENT[,AGENT...] [+ADDON...] [-- ARGS...]
 #                                            throwaway sandbox sealed-<flavor>, or
 #                                            sealed-<flavor>-NAME with -c: an empty workspace, no
 #                                            project mixins; sbx removes the sandbox when the
@@ -336,16 +339,17 @@ add_terminal() {
   TERM_CWDS+=("$cwd"); TERM_NAMES+=("$name"); TERM_ARGS+=("$cmd")
 }
 
-# For an all sandbox, prints " AGENT" when its sbx runs that agent's launch line (sbx-up all AGENT).
+# For an all or agent-list sandbox, prints " AGENT" when its sbx runs that agent's launch line
+# (sbx-up all AGENT).
 #   all_agent all 'sbx run --name shop-all -- -lc claude --permission-mode auto'  =>  ' claude'
 all_agent() {
   local agent launch
-  [ "$1" = all ] || return 0
+  case "$1" in all|*.*) ;; *) return 0 ;; esac
   while IFS= read -r agent; do
     launch="$(agent_launch "$agent")"
     [ -n "$launch" ] || continue
     case "$2" in *" -- -lc $launch") printf ' %s' "$agent"; return 0 ;; esac
-  done < <(agent_names)
+  done < <(flavor_agents "$1")
 }
 
 # Finds the Rex terminals running sbx: `rex block call process` reports the foreground process.
@@ -664,13 +668,58 @@ recorded_addons() {
   return 0
 }
 
-# True for the flavors sbx-up starts: shell, all and every agent.
+# True for the flavors sbx-up starts: shell, all, every agent, and agent lists in their sorted
+# form (antigravity.claude, see list_flavor).
 is_flavor() {
   case "$1" in
     shell|all) return 0 ;;
-    ""|*/*|.*) return 1 ;;
+    *.*) [ "$(list_flavor "$1" 2>/dev/null)" = "$1" ]; return ;;
+    ""|*/*) return 1 ;;
   esac
   [ -f "$REPO/agents/$1.ref" ]
+}
+
+# Turns an agent list into its flavor: the agents sorted and joined with periods, which sbx
+# allows in names. Fails, saying why, on an unknown agent or fewer than two different ones.
+#   list_flavor claude,antigravity  =>  antigravity.claude
+list_flavor() {
+  local agent agents=()
+  while IFS= read -r agent; do
+    case "$agent" in
+      ""|*/*|.*) echo "sbx-up: not an agent list: $1" >&2; return 1 ;;
+    esac
+    if [ ! -f "$REPO/agents/$agent.ref" ]; then
+      echo "sbx-up: no agent $agent in $1 (agents: $(agent_names | tr '\n' ' ' | sed 's/ $//; s/ /, /g'))" >&2
+      return 1
+    fi
+    agents+=("$agent")
+  done < <(tr ',.' '\n\n' <<<"$1" | LC_ALL=C sort -u)
+  if [ ${#agents[@]} -lt 2 ]; then
+    echo "sbx-up: $1 names fewer than two agents; for one, use sbx-up ${agents[0]:-AGENT}" >&2
+    return 1
+  fi
+  (IFS=.; printf '%s\n' "${agents[*]}")
+}
+
+# Prints the agents a flavor installs, one per line: none for shell, every agent for all.
+#   flavor_agents antigravity.claude  =>  antigravity
+#                                         claude
+flavor_agents() {
+  case "$1" in
+    shell) ;;
+    all) agent_names ;;
+    *.*) tr . '\n' <<<"$1" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
+
+# Sets FLAVOR from an argument, turning an agent list into its flavor; prints the usage otherwise.
+#   set_flavor claude,antigravity  =>  FLAVOR=antigravity.claude
+set_flavor() {
+  case "$1" in
+    *,*|*.*) FLAVOR="$(list_flavor "$1")" || exit 2 ;;
+    *) is_flavor "$1" || usage; FLAVOR="$1" ;;
+  esac
 }
 
 DRY_RUN=""
@@ -717,8 +766,7 @@ case "${1:-}" in
         *) break ;;
       esac
     done
-    FLAVOR="${1:-}"
-    is_flavor "$FLAVOR" || usage
+    set_flavor "${1:-}"
     shift
     ;;
   kit)
@@ -748,15 +796,15 @@ case "${1:-}" in
     exit 0
     ;;
   *)
-    is_flavor "${1:-}" || usage
-    FLAVOR="$1"
+    set_flavor "${1:-}"
     shift
     ;;
 esac
 
-# all AGENT: the all sandbox, started with that agent instead of bash.
+# all AGENT (or an agent list, then AGENT): that sandbox, started with the agent instead of bash.
 ALL_AGENT=""
-if [ "$FLAVOR" = all ] && [ $# -gt 0 ] && [ "$1" != shell ] && [ "$1" != all ] && is_flavor "$1"; then
+if [ $# -gt 0 ] && { [ "$FLAVOR" = all ] || [[ $FLAVOR == *.* ]]; } &&
+   flavor_agents "$FLAVOR" | grep -qxF -- "$1"; then
   # `all claude` with a ./claude directory and no PATH after it could mean either.
   if [ -d "$1" ] && { [ $# -eq 1 ] || [ "$2" = "--" ]; }; then
     echo "sbx-up: $1 is an agent and a directory here: \`all $1 .\` starts the agent, \`all ./$1\` mounts the directory" >&2
@@ -810,9 +858,9 @@ KITS=()
 LAUNCH_AGENT=""
 case "$FLAVOR" in
   shell) ;;
-  all)
-    # Every agent's mixin, in agents/ order.
-    while IFS= read -r agent; do add_agent_kit "$agent"; done < <(agent_names)
+  all|*.*)
+    # Every agent's mixin (or the listed ones), in agents/ order.
+    while IFS= read -r agent; do add_agent_kit "$agent"; done < <(flavor_agents "$FLAVOR")
     LAUNCH_AGENT="$ALL_AGENT"
     ;;
   *)

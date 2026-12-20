@@ -92,6 +92,24 @@ if printf 'y\n' | LS_LATER='[{"name":"fresh-shell","workspaces":["/elsewhere"]}]
 fi
 grep -q 'fresh-shell mounts /elsewhere' "$tmp/error"  # only the second ls reports it
 test ! -s "$tmp/calls"
+# Agent lists: only the listed mixins, a name from the sorted list, bash or the agent given.
+: > "$tmp/calls"
+bin/sbx-up -y claude,antigravity "$tmp/fresh"
+grep -q '^run --name fresh-antigravity.claude --kit sbx/antigravity-mixin[^ ]* --kit sbx/claude-mixin[^ ]* .* -- -l$' "$tmp/calls"
+! grep -q codex "$tmp/calls"
+: > "$tmp/calls"
+bin/sbx-up -y antigravity.claude claude "$tmp/fresh"
+grep -q '^run --name fresh-antigravity.claude .* -- -lc claude' "$tmp/calls"
+: > "$tmp/calls"
+bin/sbx-up -y sealed claude,antigravity
+grep -q '^run --name sealed-antigravity.claude --rm ' "$tmp/calls"
+refuse claude,nope "$tmp/fresh"
+grep -q 'no agent nope' "$tmp/error"
+refuse claude,claude "$tmp/fresh"
+grep -q 'fewer than two' "$tmp/error"
+: > "$tmp/calls"
+bin/sbx-up -y codex.claude "$tmp/fresh"  # either separator, any order
+grep -q '^run --name fresh-claude.codex ' "$tmp/calls"
 ln -s missing "$tmp/b/shop/.sbx-kits"
 refuse shell "$tmp/b/shop"
 grep -q 'symlink' "$tmp/error"
