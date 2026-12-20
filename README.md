@@ -89,6 +89,7 @@ sbx-up antigravity    # ... + antigravity-mixin, starts agy
 sbx-up codex          # ... + codex-mixin, starts codex
 sbx-up all            # ... + every agent in agents/, opens bash with claude, agy and codex installed
 sbx-up all claude     # the same <project>-all sandbox, started with claude instead of bash
+sbx-up claude,antigravity  # like all, with only these agents (<project>-antigravity.claude)
 sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
 sbx-up -y claude      # start without the confirmation prompt
 sbx-up -n claude      # print the sbx commands instead of running them
