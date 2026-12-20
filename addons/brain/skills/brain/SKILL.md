@@ -11,7 +11,11 @@ description: >
 Only if the project root has `.brain/`. Without it, do nothing here.
 
 - `brain ls` shows the open tasks. Look before you start, so you don't add a task twice.
-- `brain add "TITLE" [--note TEXT] [--needs ID...]` for anything you find to do. It lands in inbox.
+- `brain add "TITLE" [--note TEXT] [--needs ID...] [--doc PATH]` for anything you find to do. It
+  lands in inbox.
+- When a task belongs to a section of the docs, link it: `--doc docs/PAGE.html#SECTION-ID` on
+  `add`, or `brain doc ID docs/PAGE.html#SECTION-ID` later. Don't write the path in the note.
+  Give each docs section its own `id` (`<h2 id="setup">`), so the link jumps to it.
 - `brain move ID next` when you plan to do it, `brain start ID` before you work on it,
   `brain wait ID --on ID-or-text` when it's blocked, `brain done ID` when it's finished.
 - Keep `.brain/docs/` current when your work changes what the docs describe: self-contained HTML,

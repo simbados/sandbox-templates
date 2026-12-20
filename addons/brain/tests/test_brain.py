@@ -142,6 +142,74 @@ class BrainTest(unittest.TestCase):
         self.assertNotIn("Alpha", out)
         self.assertIn("Alpha", self.run_brain("ls", "--all", cwd=sub).stdout)
 
+    # ------------------------------------------------------------ doc
+
+    BAD_DOCS = ["index.html", "/docs/index.html", "docs/../tasks.json", "docs/a..b.html",
+                "https://example.invalid/docs/x.html", "docs/x.html#a://b", "docs/my page.html",
+                "docs/x.html#a b", "docs/.hidden/x.html", "docs/.x.html", "docs/", "docs//x.html",
+                "docs/#y", "", "docs/%2e%2e/tasks.json", "docs/%2ehidden/x.html",
+                "docs\\..\\tasks.json", "docs/x.html?a=1", "docs/x.html#", "docs/x.html#a#b",
+                "docs/x.html#a&b"]
+
+    def test_doc_valid(self):
+        self.run_brain("init")
+        self.assertEqual(self.run_brain("add", "Sub", "--doc", "docs/a_b/x-1.v2.html#s-1.2").stderr
+                         .count("warning"), 1)
+        os.remove(os.path.join(self.root, ".brain", "tasks.json"))
+        out = self.run_brain("add", "Notes", "--doc", "docs/index.html#notes")
+        self.assertEqual(out.stderr, "")
+        task_id = out.stdout.strip()
+        self.assertEqual(self.tasks()[0]["doc"], "docs/index.html#notes")
+        self.assertIn(f"{task_id}  Notes  docs/index.html#notes", self.run_brain("ls").stdout)
+        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
+
+    def test_doc_missing_file_warns_but_saves(self):
+        self.run_brain("init")
+        out = self.run_brain("add", "Week", "--doc", "docs/week-1.html#notes")
+        self.assertIn("warning: .brain/docs/week-1.html doesn't exist", out.stderr)
+        self.assertEqual(self.tasks()[0]["doc"], "docs/week-1.html#notes")
+
+    def test_doc_invalid_writes_nothing(self):
+        self.run_brain("init")
+        task_id = self.run_brain("add", "Keep").stdout.strip()
+        path = os.path.join(self.root, ".brain", "tasks.json")
+        with open(path) as f:
+            before = f.read()
+        for doc in self.BAD_DOCS:
+            for args in (("add", "New", "--doc", doc), ("doc", task_id, doc)):
+                out = self.run_brain(*args, check=False)
+                self.assertEqual(out.returncode, 1, f"{args} was accepted")
+                self.assertEqual(out.stderr.count("\n"), 1, out.stderr)
+                with open(path) as f:
+                    self.assertEqual(f.read(), before, f"{args} wrote tasks.json")
+
+    def test_doc_change(self):
+        self.run_brain("init")
+        task_id = self.run_brain("add", "Notes", "--doc", "docs/index.html#a").stdout.strip()
+        out = self.run_brain("doc", task_id, "docs/index.html#b", BRAIN_NOW="2026-12-21T09:30Z")
+        self.assertEqual(out.stdout.strip(), f"{task_id} doc docs/index.html#b")
+        task = self.tasks()[0]
+        self.assertEqual(task["doc"], "docs/index.html#b")
+        self.assertEqual(task["updated"], "2026-12-21T09:30Z")
+        self.run_brain("doc", task_id, "docs/index.html")
+        self.assertEqual(self.tasks()[0]["doc"], "docs/index.html")
+        out = self.run_brain("doc", "t-0000000000", "docs/gone.html", check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("no open task t-0000000000", out.stderr)
+        self.assertNotIn("warning", out.stderr)  # nothing was saved, so no "saved anyway"
+
+    def test_check_doc(self):
+        self.run_brain("init")
+        bad = list(self.BAD_DOCS)
+        tasks = [self.task(f"t-{i:04x}", doc=d) for i, d in enumerate(bad)]
+        tasks.append(self.task("t-ffff", doc="docs/gone.html#x"))  # a missing file is fine here
+        self.write_tasks(tasks)
+        rc, out = self.check_json()
+        self.assertEqual(rc, 1)
+        flagged = {e["task"] for e in out["errors"] if e["field"] == "doc"}
+        self.assertEqual(flagged, {t["id"] for t in tasks[:-1]})
+        self.assertEqual(len(out["errors"]), len(bad))
+
     def test_no_brain(self):
         out = self.run_brain("add", "x", check=False)
         self.assertEqual(out.returncode, 1)
