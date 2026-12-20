@@ -138,6 +138,7 @@ jobs:
         run: |
           bash tests/scripts.sh
           python3 -m unittest discover -s addons/orch/orch/tests
+          python3 -m unittest discover -s addons/brain/tests
 
       - name: Commit corrected hashes and Dockerfiles via GitHub API
         # Goes through the Git Data API instead of `git commit`/`git push` so

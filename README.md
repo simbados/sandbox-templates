@@ -26,7 +26,8 @@ additions. Renovate keeps the base image, tool versions and the agent mixins up 
     sign-in through the proxy; without one, `codex` asks you to log in inside the sandbox. The
     mixin runs codex without approvals or its own sandbox (the sbx sandbox is the boundary).
 - `addons/`: optional mixins that most sandboxes don't need, added with `sbx-up ... +NAME`.
-  `addons/orch/` is orch and the `cross-review` skill (see below).
+  `addons/orch/` is orch and the `cross-review` skill, `addons/brain/` the `brain` command and
+  skill (see below).
 - `bin/sbx-up`: composes shell-base, the agent mixins and the add-ons asked for with a project's mixins and (re)creates the sandbox.
 - `project-template/`: a starting `.sbx-kits/` for projects.
 - `scripts/harden-package-managers.sh`: standalone POSIX `sh` script that applies `shell-base`'s package-manager hardening to images or containers not built from `shell-base` (see below).
@@ -249,6 +250,39 @@ codex. The skill runs `orch`, which:
 
 The driver then fixes what is clearly right, skips what is wrong and collects the unsure findings
 for you, reported once at the end. Details: [`addons/orch/orch/README.md`](addons/orch/orch/README.md).
+
+### Project tasks and docs (brain add-on)
+
+`brain` is an add-on (`addons/brain/`), so the base image stays free of it. Add it to every
+sandbox with a `*` line in `~/.config/sbx-up/addons`, or to one start with `+brain`:
+
+```
+*   brain
+```
+
+It keeps a project's tasks and docs in `.brain/` at the project root:
+
+```
+.brain/project.json          {"schema": 1, "name": "...", "summary": "..."}
+.brain/tasks.json            the tasks (not committed)
+.brain/archive/YYYY-MM.json  done tasks older than 48 hours (not committed)
+.brain/docs/index.html       the project's docs, self-contained HTML (committed)
+```
+
+- `brain init [--name N] [--summary S]` creates it; `.brain/.gitignore` keeps tasks out of git.
+- `brain add TITLE [--note N] [--needs ID...]` adds a task to inbox and prints its id. `by` is
+  `agent@$SANDBOX_NAME`, or `me` outside a sandbox.
+- `brain move ID STATE`, `start ID`, `wait ID --on X`, `done ID` move it through
+  inbox, next, doing, waiting and done.
+- `brain ls [--all]` lists open tasks by state.
+- `brain check [--json] [PATH]` validates `.brain/` (exit 1 on errors) and only reads, so it
+  works on a read-only mount. `--json` prints `{"ok": bool, "errors": [{"file", "task",
+  "field", "message"}]}`; `task` and `field` are `null` when they don't apply.
+
+Only `brain` writes the JSON files: each write locks `.brain/.lock`, re-reads, and replaces the
+file atomically, then archives old done tasks. In a git worktree the tasks are the main
+checkout's, so a project has one task list. The `brain` skill tells agents to record their work
+this way whenever a project has `.brain/`; agents plan their own tasks.
 
 `sbx-up kit` copies the template into a project's `.sbx-kits/` and leaves mixins the project
 already has alone.

@@ -1,0 +1,641 @@
+#!/usr/bin/python3
+"""brain - a project's tasks and docs in .brain/ at the project root.
+
+    .brain/project.json          {"schema": 1, "name": "...", "summary": "..."}
+    .brain/tasks.json            {"schema": 1, "tasks": [...]}        (not committed)
+    .brain/archive/YYYY-MM.json  done tasks older than 48 hours        (not committed)
+    .brain/docs/index.html       the project's docs, self-contained HTML
+
+brain is the only writer of tasks.json. Every write locks .brain/.lock, re-reads, writes a temp
+file and renames it into place. check and ls only read, so they work on a read-only mount.
+In a git worktree the tasks are those of the main checkout: one task list per project.
+Standard library only; the shebang is the system Python, not a project's mise Python.
+"""
+import argparse
+import contextlib
+import datetime as dt
+import fcntl
+import html
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SCHEMA = 1
+STATES = ("inbox", "next", "doing", "waiting", "done")
+ORDER = ("id", "title", "state", "by", "created", "updated", "done", "needs", "waiting_on",
+         "note", "doc")
+REQUIRED = {"id", "title", "state", "by", "created", "updated"}
+ID_RE = re.compile(r"^t-[0-9a-f]{4,}$")
+TIME_FMT = "%Y-%m-%dT%H:%MZ"
+TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$")
+BY_RE = re.compile(r"^(me|agent@\S+)$")
+ARCHIVE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\.json$")
+ARCHIVE_AFTER = dt.timedelta(hours=48)
+GITIGNORE = "tasks.json\narchive/\n.lock\n.tmp-*\n"
+
+# External resources in docs. Plain <a href> links are fine; anything the page loads is not.
+EXT = r"""\s*["']?\s*(?:https?:)?//"""
+EXTERNAL = [
+    re.compile(r"""<[^>]*\s(?:src|poster|data|action)\s*=""" + EXT, re.I),
+    re.compile(r"""<[^>]*\ssrcset\s*=\s*["']?[^"'>]*(?:https?:)?//""", re.I),
+    re.compile(r"""<(?:link|image|use|feimage)\b[^>]*\s(?:xlink:)?href\s*=""" + EXT, re.I),
+    re.compile(r"""url\(""" + EXT, re.I),
+    re.compile(r"""@import\s+(?:url\()?""" + EXT, re.I),
+    re.compile(r"""http-equiv\s*=\s*["']?refresh""", re.I),
+]
+
+
+class BrainError(Exception):
+    pass
+
+
+def now():
+    # BRAIN_NOW (same format) fixes the clock for tests.
+    fixed = os.environ.get("BRAIN_NOW")
+    if fixed:
+        return parse_time(fixed)
+    return dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
+
+
+def parse_time(text):
+    return dt.datetime.strptime(text, TIME_FMT).replace(tzinfo=dt.timezone.utc)
+
+
+def valid_time(text):
+    if not (isinstance(text, str) and TIME_RE.match(text)):
+        return False
+    try:
+        parse_time(text)
+    except ValueError:
+        return False
+    return True
+
+
+def stamp():
+    return now().strftime(TIME_FMT)
+
+
+# ---------------------------------------------------------------- finding .brain/
+
+def git_main(start):
+    """The main checkout of the git repo around start, or None outside git.
+    git_main("/p/shop/.worktrees/feat")  =>  "/p/shop"  (its common dir is /p/shop/.git)
+    """
+    try:
+        out = subprocess.run(
+            ["git", "-C", start, "rev-parse", "--path-format=absolute", "--git-common-dir",
+             "--show-toplevel"], capture_output=True, text=True, check=False)
+    except FileNotFoundError:
+        return None, None
+    lines = out.stdout.splitlines()
+    if out.returncode != 0 or len(lines) != 2:
+        return None, None
+    common, top = lines
+    main = os.path.dirname(common) if os.path.basename(common) == ".git" else top
+    if not os.path.isdir(main):
+        raise BrainError(f"the main checkout {main} is not reachable from here")
+    return main, top
+
+
+def find_roots(start=None, walk=True):
+    """(tasks root, docs root): the project folder whose .brain/ holds the tasks, and the one
+    whose .brain/docs/ you are working on. They differ only in a git worktree:
+    find_roots("/p/shop/.worktrees/feat")  =>  ("/p/shop", "/p/shop/.worktrees/feat")
+    In git the tasks are the main checkout's. Outside git: the nearest folder with .brain/, walking
+    up like git does (only start itself with walk=False). A worktree whose main checkout git can't
+    reach is an error, so it never starts a second task list.
+    """
+    start = os.path.realpath(start or os.getcwd())
+    main, top = git_main(start)
+    if main:
+        root, here = main, top
+    else:
+        root = start
+        while True:
+            if os.path.isfile(os.path.join(root, ".git")):
+                raise BrainError(f"{root} is a git worktree, but git can't reach its main checkout")
+            if os.path.isdir(os.path.join(root, ".brain")) or not walk:
+                break
+            parent = os.path.dirname(root)
+            if parent == root:
+                raise BrainError("no .brain/ found here or above (brain init creates one)")
+            root = parent
+        here = root
+    brain = os.path.join(root, ".brain")
+    if os.path.islink(brain) or os.path.islink(os.path.join(brain, "archive")):
+        raise BrainError(f"{brain} or its archive/ is a symlink; refusing to use it")
+    if not os.path.isdir(brain):
+        raise BrainError(f"no .brain/ in {root} (brain init there creates one)")
+    if here != root:
+        if os.path.islink(os.path.join(here, ".brain")):
+            raise BrainError(f"{here}/.brain is a symlink; refusing to use it")
+    return root, here
+
+
+def find_root(start=None):
+    return find_roots(start)[0]
+
+
+# ---------------------------------------------------------------- reading and writing
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        raise BrainError(f"{path} is missing")
+    except (OSError, ValueError) as e:
+        raise BrainError(f"{path} is not valid JSON: {e}")
+
+
+def write_json(path, data):
+    """Writes data to path atomically: a temp file in the same folder, then os.replace."""
+    folder = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def load_tasks(path, missing_ok=False):
+    if os.path.islink(path):
+        raise BrainError(f"{path} is a symlink; refusing to use it")
+    if missing_ok and not os.path.exists(path):
+        return []
+    data = read_json(path)
+    if not (isinstance(data, dict) and data.get("schema") == SCHEMA
+            and isinstance(data.get("tasks"), list)
+            and all(isinstance(t, dict) for t in data["tasks"])):
+        raise BrainError(f"{path} is not a schema {SCHEMA} task file (brain check shows why)")
+    return data["tasks"]
+
+
+def tidy(task):
+    return {k: task[k] for k in ORDER if k in task}
+
+
+def archived(brain):
+    """Every archived task by id."""
+    tasks = {}
+    folder = os.path.join(brain, "archive")
+    if os.path.isdir(folder):
+        for name in sorted(os.listdir(folder)):
+            if ARCHIVE_RE.match(name):
+                tasks.update((t.get("id"), t) for t in load_tasks(os.path.join(folder, name)))
+    return tasks
+
+
+def archive_ids(brain):
+    return set(archived(brain))
+
+
+def archive_old(brain, tasks):
+    """Moves done tasks older than 48 hours to archive/<month of done>.json; returns the rest.
+    The archive is written first: a crash in between leaves a task in both files, and the next
+    write replaces the archive copy and drops it from tasks.json.
+    """
+    cutoff = now() - ARCHIVE_AFTER
+    keep, months = [], {}
+    for t in tasks:
+        done = t.get("done")
+        if t.get("state") == "done" and valid_time(done) and parse_time(done) < cutoff:
+            months.setdefault(t["done"][:7], []).append(t)
+        else:
+            keep.append(t)
+    for month, moved in sorted(months.items()):
+        os.makedirs(os.path.join(brain, "archive"), exist_ok=True)
+        path = os.path.join(brain, "archive", month + ".json")
+        ids = {t["id"] for t in moved}
+        old = [t for t in load_tasks(path, missing_ok=True) if t.get("id") not in ids]
+        write_json(path, {"schema": SCHEMA, "tasks": old + [tidy(t) for t in moved]})
+    return keep
+
+
+@contextlib.contextmanager
+def changing(root):
+    """Locks .brain/, yields the current task list to change in place, then archives and writes.
+    with changing(root) as tasks: tasks.append({...})
+    """
+    brain = os.path.join(root, ".brain")
+    fd = os.open(os.path.join(brain, ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        path = os.path.join(brain, "tasks.json")
+        tasks = load_tasks(path, missing_ok=True)
+        old = archived(brain)
+        tasks[:] = [t for t in tasks if tidy(t) != old.get(t.get("id"))]
+        yield tasks
+        tasks[:] = archive_old(brain, tasks)
+        write_json(path, {"schema": SCHEMA, "tasks": [tidy(t) for t in tasks]})
+    finally:
+        os.close(fd)
+
+
+def get(tasks, task_id):
+    for t in tasks:
+        if t.get("id") == task_id:
+            return t
+    raise BrainError(f"no open task {task_id}")
+
+
+def new_id(taken):
+    digits = 4
+    while True:
+        task_id = "t-" + format(secrets.randbits(4 * digits), f"0{digits}x")
+        if task_id not in taken:
+            return task_id
+        digits += 1
+
+
+def check_refs(task_id, needs, waiting_on, known):
+    for n in needs or []:
+        if n == task_id:
+            raise BrainError(f"{task_id} can't need itself")
+        if n not in known:
+            raise BrainError(f"no task {n}")
+    if waiting_on and ID_RE.match(waiting_on) and waiting_on not in known:
+        raise BrainError(f"no task {waiting_on}")
+
+
+def set_state(task, state, on=None):
+    if state == "waiting" and not (on and on.strip()):
+        raise BrainError("waiting needs --on (a task id or text)")
+    task["state"] = state
+    task["updated"] = stamp()
+    task.pop("done", None)
+    task.pop("waiting_on", None)
+    if state == "done":
+        task["done"] = task["updated"]
+    if state == "waiting":
+        task["waiting_on"] = on
+
+
+# ---------------------------------------------------------------- commands
+
+INDEX_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{name}</title>
+<style>
+  :root {{ color-scheme: light dark; --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --bg: #1c1c1e; --fg: #f2f2f7; --muted: #a1a1a6; }} }}
+  body {{ margin: 0 auto; max-width: 46rem; padding: 2rem 1.25rem; background: var(--bg);
+         color: var(--fg); font: 16px/1.6 system-ui, sans-serif; }}
+  .summary {{ color: var(--muted); }}
+</style>
+</head>
+<body>
+<h1>{name}</h1>
+<p class="summary">{summary}</p>
+</body>
+</html>
+"""
+
+
+def cmd_init(args):
+    start = os.path.realpath(os.getcwd())
+    main, top = git_main(start)
+    if main and top != main:
+        raise BrainError(f"this is a git worktree; run brain init in the main checkout {main}")
+    if not main and os.path.isfile(os.path.join(start, ".git")):
+        raise BrainError(f"{start} is a git worktree, but git can't reach its main checkout")
+    root = main or start
+    brain = os.path.join(root, ".brain")
+    if os.path.lexists(brain):
+        raise BrainError(f"{brain} exists")
+    name = args.name or os.path.basename(root)
+    # Built in a temp folder and renamed into place, so .brain/ appears whole or not at all.
+    tmp = tempfile.mkdtemp(dir=root, prefix=".brain-tmp-")
+    try:
+        os.chmod(tmp, 0o755)
+        os.mkdir(os.path.join(tmp, "docs"))
+        write_json(os.path.join(tmp, "project.json"),
+                   {"schema": SCHEMA, "name": name, "summary": args.summary})
+        write_json(os.path.join(tmp, "tasks.json"), {"schema": SCHEMA, "tasks": []})
+        with open(os.path.join(tmp, ".gitignore"), "w", encoding="utf-8") as f:
+            f.write(GITIGNORE)
+        with open(os.path.join(tmp, "docs", "index.html"), "w", encoding="utf-8") as f:
+            f.write(INDEX_HTML.format(name=html.escape(name), summary=html.escape(args.summary)))
+        os.rename(tmp, brain)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    print(f"created {brain}")
+
+
+def cmd_add(args):
+    if not args.title.strip():
+        raise BrainError("the title is empty")
+    root = find_root()
+    sandbox = os.environ.get("SANDBOX_NAME")
+    with changing(root) as tasks:
+        known = {t.get("id") for t in tasks} | archive_ids(os.path.join(root, ".brain"))
+        task_id = new_id(known)
+        check_refs(task_id, args.needs, None, known)
+        time = stamp()
+        task = {"id": task_id, "title": args.title, "state": "inbox",
+                "by": f"agent@{sandbox}" if sandbox else "me", "created": time, "updated": time}
+        if args.needs:
+            task["needs"] = list(dict.fromkeys(args.needs))
+        if args.note:
+            task["note"] = args.note
+        tasks.append(task)
+    print(task_id)
+
+
+def cmd_move(args, state=None):
+    state = state or args.state
+    on = getattr(args, "on", None)
+    if on and state != "waiting":
+        raise BrainError("--on only goes with waiting")
+    root = find_root()
+    with changing(root) as tasks:
+        task = get(tasks, args.id)
+        if on:
+            known = {t.get("id") for t in tasks} | archive_ids(os.path.join(root, ".brain"))
+            check_refs(task["id"], None, on, known)
+        set_state(task, state, on)
+    print(f"{args.id} {state}")
+
+
+def cmd_ls(args):
+    root = find_root()
+    tasks = load_tasks(os.path.join(root, ".brain", "tasks.json"), missing_ok=True)
+    shown = STATES if args.all else STATES[:-1]
+    for state in shown:
+        group = [t for t in tasks if t.get("state") == state]
+        if not group:
+            continue
+        print(state)
+        for t in group:
+            extra = ""
+            if t.get("waiting_on"):
+                extra += f"  (on {t['waiting_on']})"
+            if t.get("needs"):
+                extra += f"  (needs {' '.join(t['needs'])})"
+            print(f"  {t.get('id')}  {t.get('title')}{extra}")
+
+
+# ---------------------------------------------------------------- check
+
+def check(root, docs_root=None):
+    """Every problem in root/.brain/ as {"file", "task", "field", "message"}; [] when all is well.
+    The docs come from docs_root (default root): in a worktree, the branch's docs.
+    check("/p/shop")  =>  [{"file": ".brain/tasks.json", "task": "t-7f3a", "field": "state",
+                            "message": "unknown state 'later'"}]
+    """
+    errors = []
+
+    def err(file, message, task=None, field=None):
+        errors.append({"file": file, "task": task, "field": field, "message": message})
+
+    def symlinks(base, only=None):
+        """The .brain/ paths under base that are symlinks (reported), or None if .brain/ itself is
+        one or is missing (reported). only: just these top-level entries of .brain/."""
+        brain = os.path.join(base, ".brain")
+        if os.path.islink(brain) or not os.path.isdir(brain):
+            err(".brain", f"no .brain/ folder in {base}" if not os.path.islink(brain)
+                else f"{brain} is a symlink")
+            return None
+        found = set()
+        for folder, dirs, files in os.walk(brain):
+            if only is not None and folder == brain:
+                dirs[:] = [d for d in dirs if d in only]
+                files = [f for f in files if f in only]
+            for name in dirs + files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    found.add(os.path.relpath(path, base))
+                    err(os.path.relpath(path, base), "is a symlink")
+        return found
+
+    unread = object()
+
+    def load(base, links, rel, missing_ok=False):
+        if rel in links:
+            return unread
+        path = os.path.join(base, rel)
+        if not os.path.exists(path):
+            if missing_ok:
+                return {"schema": SCHEMA, "tasks": []}
+            err(rel, "is missing")
+            return unread
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError) as e:
+            err(rel, f"is not valid JSON: {e}")
+            return unread
+
+    # Tasks come from root. project.json and docs/ are committed, so in a worktree (docs_root)
+    # the branch's copies are checked.
+    docs_root = docs_root or root
+    links = symlinks(root, None if docs_root == root else {"tasks.json", "archive"})
+    if links is None:
+        return errors
+    doc_links = links if docs_root == root else symlinks(docs_root)
+    if doc_links is None:
+        return errors
+    brain = os.path.join(root, ".brain")
+    project = load(docs_root, doc_links, ".brain/project.json")
+    if project is not unread:
+        if not isinstance(project, dict):
+            err(".brain/project.json", "is not an object")
+        else:
+            for key in sorted(set(project) - {"schema", "name", "summary"}):
+                err(".brain/project.json", "unknown field", field=key)
+            if project.get("schema") != SCHEMA:
+                err(".brain/project.json", f"schema must be {SCHEMA}", field="schema")
+            if not isinstance(project.get("name"), str) or not project.get("name").strip():
+                err(".brain/project.json", "must be a non-empty string", field="name")
+            if not isinstance(project.get("summary"), str):
+                err(".brain/project.json", "must be a string", field="summary")
+
+    files = {".brain/tasks.json": load(root, links, ".brain/tasks.json", missing_ok=True)}
+    archive = os.path.join(brain, "archive")
+    if os.path.isdir(archive) and ".brain/archive" not in links:
+        try:
+            names = sorted(os.listdir(archive))
+        except OSError as e:
+            err(".brain/archive", f"cannot be read: {e}")
+            names = []
+        for name in names:
+            rel = f".brain/archive/{name}"
+            if not ARCHIVE_RE.match(name):
+                err(rel, "archive files are named YYYY-MM.json")
+            elif rel not in links:
+                files[rel] = load(root, links, rel)
+
+    tasks = {}
+    for rel, data in files.items():
+        if data is unread:
+            continue
+        if not isinstance(data, dict):
+            err(rel, "is not an object")
+            continue
+        for key in sorted(set(data) - {"schema", "tasks"}):
+            err(rel, "unknown field", field=key)
+        if data.get("schema") != SCHEMA:
+            err(rel, f"schema must be {SCHEMA}", field="schema")
+        if not isinstance(data.get("tasks"), list):
+            err(rel, "must be a list", field="tasks")
+            continue
+        tasks[rel] = data["tasks"]
+    known = {t.get("id") for ts in tasks.values() for t in ts
+             if isinstance(t, dict) and isinstance(t.get("id"), str)}
+
+    for rel, ts in tasks.items():
+        seen = set()
+        for i, t in enumerate(ts):
+            if not isinstance(t, dict):
+                err(rel, f"task {i + 1} is not an object")
+                continue
+            tid = t.get("id") if isinstance(t.get("id"), str) else None
+            def bad(field, message):
+                err(rel, message, task=tid, field=field)
+            for key in sorted(set(t) - set(ORDER)):
+                bad(key, "unknown field")
+            for key in sorted(REQUIRED - set(t)):
+                bad(key, "is missing")
+            if "id" in t:
+                if not (isinstance(t["id"], str) and ID_RE.match(t["id"])):
+                    bad("id", "must look like t-7f3a")
+                elif t["id"] in seen:
+                    bad("id", "is used twice")
+                else:
+                    seen.add(t["id"])
+            if "title" in t and not (isinstance(t["title"], str) and t["title"].strip()):
+                bad("title", "must be a non-empty string")
+            state = t.get("state")
+            if "state" in t and state not in STATES:
+                bad("state", f"unknown state {state!r}")
+            if rel != ".brain/tasks.json" and state != "done":
+                bad("state", "archived tasks must be done")
+            if "by" in t and not (isinstance(t["by"], str) and BY_RE.match(t["by"])):
+                bad("by", "must be me or agent@<sandbox>")
+            for key in ("created", "updated", "done"):
+                if key in t and not valid_time(t[key]):
+                    bad(key, "must be UTC to the minute, like 2026-12-20T14:03Z")
+            if (state == "done") != ("done" in t):
+                bad("done", "is set exactly when the state is done")
+            if (state == "waiting") != ("waiting_on" in t):
+                bad("waiting_on", "is set exactly when the state is waiting")
+            on = t.get("waiting_on")
+            if "waiting_on" in t:
+                if not (isinstance(on, str) and on.strip()):
+                    bad("waiting_on", "must be a task id or text")
+                elif ID_RE.match(on) and on not in known:
+                    bad("waiting_on", f"no task {on}")
+            if "needs" in t:
+                needs = t["needs"]
+                if not (isinstance(needs, list) and all(isinstance(n, str) for n in needs)):
+                    bad("needs", "must be a list of task ids")
+                else:
+                    for n in needs:
+                        if n == tid:
+                            bad("needs", "a task can't need itself")
+                        elif n not in known:
+                            bad("needs", f"no task {n}")
+            for key in ("note", "doc"):
+                if key in t and not isinstance(t[key], str):
+                    bad(key, "must be a string")
+
+    root, links = docs_root, doc_links
+    docs = os.path.join(docs_root, ".brain", "docs")
+    if ".brain/docs/index.html" not in links and not os.path.isfile(os.path.join(docs, "index.html")):
+        err(".brain/docs/index.html", "is missing")
+    if os.path.isdir(docs) and ".brain/docs" not in links:
+        for folder, _, names in os.walk(
+                docs, onerror=lambda e: err(os.path.relpath(e.filename, root), f"cannot be read: {e}")):
+            for name in sorted(names):
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, root)
+                if rel in links or not name.lower().endswith((".html", ".htm", ".css", ".svg")):
+                    continue
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                except OSError as e:
+                    err(rel, f"cannot be read: {e}")
+                    continue
+                starts = sorted({m.start() for p in EXTERNAL for m in p.finditer(text)})
+                for number in sorted({text.count("\n", 0, i) + 1 for i in starts}):
+                    err(rel, f"line {number} loads an external resource")
+    return errors
+
+
+def cmd_check(args):
+    errors = check(*find_roots(args.path, walk=not args.path))
+    if args.json:
+        print(json.dumps({"ok": not errors, "errors": errors}, indent=2))
+    elif errors:
+        for e in errors:
+            where = " ".join(x for x in (e["task"], e["field"]) if x)
+            print(f"{e['file']}{': ' + where if where else ''}: {e['message']}")
+    else:
+        print("ok")
+    return 1 if errors else 0
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="brain", description="A project's tasks and docs in .brain/.")
+    sub = p.add_subparsers(dest="command", required=True)
+    s = sub.add_parser("init", help="create .brain/ in the project root")
+    s.add_argument("--name")
+    s.add_argument("--summary", default="")
+    s.set_defaults(run=cmd_init)
+    s = sub.add_parser("add", help="add a task to inbox, prints its id")
+    s.add_argument("title")
+    s.add_argument("--note")
+    s.add_argument("--needs", nargs="+", metavar="ID")
+    s.set_defaults(run=cmd_add)
+    for name, state in (("start", "doing"), ("done", "done")):
+        s = sub.add_parser(name, help=f"move a task to {state}")
+        s.add_argument("id")
+        s.set_defaults(run=lambda a, st=state: cmd_move(a, st))
+    s = sub.add_parser("wait", help="move a task to waiting")
+    s.add_argument("id")
+    s.add_argument("--on", required=True, help="a task id or text")
+    s.set_defaults(run=lambda a: cmd_move(a, "waiting"))
+    s = sub.add_parser("move", help="move a task to any state")
+    s.add_argument("id")
+    s.add_argument("state", choices=STATES)
+    s.add_argument("--on", help="for waiting: a task id or text")
+    s.set_defaults(run=cmd_move)
+    s = sub.add_parser("ls", help="open tasks, grouped by state")
+    s.add_argument("--all", action="store_true", help="include done tasks")
+    s.set_defaults(run=cmd_ls)
+    s = sub.add_parser("check", help="validate .brain/ (exit 1 on errors)")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("path", nargs="?", help="the project folder (default: found from here)")
+    s.set_defaults(run=cmd_check)
+    args = p.parse_args(argv)
+    try:
+        return args.run(args) or 0
+    except BrainError as e:
+        if getattr(args, "json", False):
+            print(json.dumps({"ok": False, "errors": [
+                {"file": ".brain", "task": None, "field": None, "message": str(e)}]}, indent=2))
+        else:
+            print(f"brain: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
