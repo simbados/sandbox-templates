@@ -247,7 +247,8 @@ class BrainTest(unittest.TestCase):
                     '<img src="https://example.invalid/x.png">\n'
                     '<link rel="stylesheet" href="//example.invalid/s.css">\n'
                     '<style>body { background: url("http://example.invalid/b.png") }</style>\n'
-                    '<img src="local.png">\n')
+                    '<img src="local.png">\n'
+                    '<link rel="icon"\n  href="https://example.invalid/i.png">\n')
         os.symlink("/etc/passwd", os.path.join(docs, "secret.html"))
         rc, out = self.check_json()
         self.assertEqual(rc, 1)
@@ -256,6 +257,7 @@ class BrainTest(unittest.TestCase):
             (".brain/docs/page.html", "line 2 loads an external resource"),
             (".brain/docs/page.html", "line 3 loads an external resource"),
             (".brain/docs/page.html", "line 4 loads an external resource"),
+            (".brain/docs/page.html", "line 6 loads an external resource"),
             (".brain/docs/secret.html", "is a symlink")])
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores file modes")
@@ -304,6 +306,10 @@ class BrainTest(unittest.TestCase):
         self.write_tasks([done])
         self.write_tasks([done], "archive/2026-11.json")
         self.assertEqual(self.run_brain("move", "t-aaaa", "next", check=False).returncode, 1)
+        # an open task is never dropped, even if an old archive holds its id
+        self.write_tasks([self.task("t-aaaa")])
+        self.run_brain("add", "x")
+        self.assertIn("t-aaaa", [t["id"] for t in self.tasks()])
 
     def test_worktree_check_uses_branch_docs(self):
         self.git("init", "-q")
@@ -319,6 +325,11 @@ class BrainTest(unittest.TestCase):
         errors = json.loads(out.stdout)["errors"]
         self.assertEqual([e["file"] for e in errors], [".brain/docs/index.html"])
         self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
+        with open(os.path.join(wt, ".brain", "project.json"), "w") as f:
+            f.write("{}")
+        files = {e["file"] for e in json.loads(self.run_brain(
+            "check", "--json", cwd=wt, check=False).stdout)["errors"]}
+        self.assertIn(".brain/project.json", files)
 
     # ------------------------------------------------------------ git worktrees
 

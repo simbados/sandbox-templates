@@ -130,8 +130,11 @@ def find_roots(start=None, walk=True):
         raise BrainError(f"{brain} or its archive/ is a symlink; refusing to use it")
     if not os.path.isdir(brain):
         raise BrainError(f"no .brain/ in {root} (brain init there creates one)")
-    if here != root and not os.path.isdir(os.path.join(here, ".brain")):
-        here = root
+    if here != root:
+        if os.path.islink(os.path.join(here, ".brain")):
+            raise BrainError(f"{here}/.brain is a symlink; refusing to use it")
+        if not os.path.isdir(os.path.join(here, ".brain")):
+            here = root
     return root, here
 
 
@@ -228,7 +231,7 @@ def changing(root):
         path = os.path.join(brain, "tasks.json")
         tasks = load_tasks(path, missing_ok=True)
         archived = archive_ids(brain)
-        tasks[:] = [t for t in tasks if t.get("id") not in archived]
+        tasks[:] = [t for t in tasks if not (t.get("state") == "done" and t.get("id") in archived)]
         yield tasks
         tasks[:] = archive_old(brain, tasks)
         write_json(path, {"schema": SCHEMA, "tasks": [tidy(t) for t in tasks]})
@@ -423,7 +426,19 @@ def check(root, docs_root=None):
             err(rel, f"is not valid JSON: {e}")
             return unread
 
+    # project.json and docs/ are committed: in a worktree, the branch's copies are checked.
+    docs_root = docs_root or root
+    if docs_root != root:
+        for folder, dirs, files in os.walk(os.path.join(docs_root, ".brain")):
+            for name in dirs + files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    rel = os.path.relpath(path, docs_root)
+                    links.add(rel)
+                    err(rel, "is a symlink")
+    task_root, root = root, docs_root
     project = load(".brain/project.json")
+    root = task_root
     if project is not unread:
         if not isinstance(project, dict):
             err(".brain/project.json", "is not an object")
@@ -521,15 +536,6 @@ def check(root, docs_root=None):
                 if key in t and not isinstance(t[key], str):
                     bad(key, "must be a string")
 
-    docs_root = docs_root or root
-    if docs_root != root:
-        for folder, dirs, files in os.walk(os.path.join(docs_root, ".brain")):
-            for name in dirs + files:
-                path = os.path.join(folder, name)
-                if os.path.islink(path):
-                    rel = os.path.relpath(path, docs_root)
-                    links.add(rel)
-                    err(rel, "is a symlink")
     root = docs_root
     docs = os.path.join(docs_root, ".brain", "docs")
     if ".brain/docs/index.html" not in links and not os.path.isfile(os.path.join(docs, "index.html")):
@@ -543,13 +549,13 @@ def check(root, docs_root=None):
                     continue
                 try:
                     with open(path, encoding="utf-8", errors="replace") as f:
-                        lines = f.read().splitlines()
+                        text = f.read()
                 except OSError as e:
                     err(rel, f"cannot be read: {e}")
                     continue
-                for number, line in enumerate(lines, 1):
-                    if any(p.search(line) for p in EXTERNAL):
-                        err(rel, f"line {number} loads an external resource")
+                starts = sorted({m.start() for p in EXTERNAL for m in p.finditer(text)})
+                for number in sorted({text.count("\n", 0, i) + 1 for i in starts}):
+                    err(rel, f"line {number} loads an external resource")
     return errors
 
 
