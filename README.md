@@ -93,6 +93,7 @@ sbx-up claude,antigravity  # like all, with only these agents (<project>-antigra
 sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
 sbx-up -y claude      # start without the confirmation prompt
 sbx-up -n claude      # print the sbx commands instead of running them
+sbx-up -m ~/projects claude ~/docs/hub  # also mount ~/projects, read-only; see below
 sbx-up shell ~/projects/x -- -lc 'make test'   # other directory, own launch arguments
 sbx-up sealed claude  # throwaway sandbox, see below
 sbx-up sealed -c test claude  # another one next to it, named sealed-claude-test
@@ -114,6 +115,10 @@ function sa  --description 'sbx-up all (sa -r rebuilds, sa claude starts claude 
     set -l flags
     while set -q argv[1]; and string match -qr -- '^(-[a-z]|--help)$' $argv[1]
         set -a flags $argv[1]; set -e argv[1]
+        # -m takes a path
+        if test "$flags[-1]" = -m; and set -q argv[1]
+            set -a flags $argv[1]; set -e argv[1]
+        end
     end
     sbx-up $flags all $argv
 end
@@ -201,6 +206,18 @@ creates a sandbox when none exists. A sandbox keeps the kits it was created with
 it from the current kits. Anything installed by hand in the old sandbox is gone then, and so is
 everything else `sbx rm` removes with it ("all associated resources"); put lasting setup in
 `.sbx-kits/`.
+
+`-m PATH[:ro|:rw]` (repeatable, among the leading flags) mounts another host folder at the same
+path, read-only unless it ends in `:rw`. sbx-up refuses `/`, your home folder or anything containing
+it, hidden folders (`~/.ssh`, `~/.config`, ...), `~/Library`, symlinks, paths with `:`, `,` or
+whitespace, sandbox-templates and the project itself (or anything inside them), and, read-write
+only, anything containing sandbox-templates, the project or any git repo (also bare, also at its
+top), since the host runs a repo's hooks. sealed, `kit`, `unlock`, `rebuild-open` and `reopen` take no
+`-m`. The prompt lists the mounts. sbx-up records them in
+`~/.local/state/sbx-up/mounts/<sandbox>`: a reused sandbox keeps its mounts (sbx-up warns when `-m`
+asks for others; change them with `-r`), and `rebuild-open` and `reopen` pass them on. An existing
+sandbox must mount the project plus exactly its recorded mounts; without a record (no `-m` when it
+was created), only the project, as before.
 
 `sbx-up sealed shell|all|<agent>` starts a throwaway sandbox named `sealed-<flavor>`.
 It mounts an empty directory (`~/.cache/sbx-up/sealed-<flavor>`) instead of a project and adds no
