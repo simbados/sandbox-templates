@@ -249,6 +249,7 @@ class BrainTest(unittest.TestCase):
                     '<style>body { background: url("http://example.invalid/b.png") }</style>\n'
                     '<img src="local.png" srcset=https://example.invalid/2x.png>\n'
                     '<link rel="icon"\n  href="https://example.invalid/i.png">\n'
+                    '<svg><image xlink:href="https://example.invalid/i.png"/></svg>\n'
                     '<script>let data = 1;\n// a comment\nimg.src = "a.png";</script>\n')
         os.symlink("/etc/passwd", os.path.join(docs, "secret.html"))
         rc, out = self.check_json()
@@ -260,6 +261,7 @@ class BrainTest(unittest.TestCase):
             (".brain/docs/page.html", "line 4 loads an external resource"),
             (".brain/docs/page.html", "line 5 loads an external resource"),
             (".brain/docs/page.html", "line 6 loads an external resource"),
+            (".brain/docs/page.html", "line 8 loads an external resource"),
             (".brain/docs/secret.html", "is a symlink")])
 
     @unittest.skipIf(os.geteuid() == 0, "root ignores file modes")

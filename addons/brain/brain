@@ -43,7 +43,7 @@ EXT = r"""\s*["']?\s*(?:https?:)?//"""
 EXTERNAL = [
     re.compile(r"""<[^>]*\s(?:src|poster|data|action)\s*=""" + EXT, re.I),
     re.compile(r"""<[^>]*\ssrcset\s*=\s*["']?[^"'>]*(?:https?:)?//""", re.I),
-    re.compile(r"""<link\b[^>]*\bhref\s*=""" + EXT, re.I),
+    re.compile(r"""<(?:link|image|use|feimage)\b[^>]*\s(?:xlink:)?href\s*=""" + EXT, re.I),
     re.compile(r"""url\(""" + EXT, re.I),
     re.compile(r"""@import\s+(?:url\()?""" + EXT, re.I),
     re.compile(r"""http-equiv\s*=\s*["']?refresh""", re.I),
@@ -561,7 +561,8 @@ def check(root, docs_root=None):
     if ".brain/docs/index.html" not in links and not os.path.isfile(os.path.join(docs, "index.html")):
         err(".brain/docs/index.html", "is missing")
     if os.path.isdir(docs) and ".brain/docs" not in links:
-        for folder, _, names in os.walk(docs):
+        for folder, _, names in os.walk(
+                docs, onerror=lambda e: err(os.path.relpath(e.filename, root), f"cannot be read: {e}")):
             for name in sorted(names):
                 path = os.path.join(folder, name)
                 rel = os.path.relpath(path, root)
