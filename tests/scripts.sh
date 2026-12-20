@@ -120,6 +120,134 @@ ln -s missing "$tmp/b/shop/.sbx-kits"
 refuse shell "$tmp/b/shop"
 grep -q 'symlink' "$tmp/error"
 
+# -m: extra mounts after the project, read-only unless :rw, recorded and kept.
+unset EXISTING
+mkdir -p "$tmp/p"/{notes,lib,hub/sub,hub2,wrepo/.git/hooks,deep/x/.git,"a,b","a b"} "$tmp/.ssh" \
+  "$tmp/Library/x" "$tmp/p/outer/tpl"
+ln -s notes "$tmp/p/link"
+ln -s "$root/shell-base" "$tmp/p/outer/tpl/shell-base"
+ln -s "$root/agents" "$tmp/p/outer/tpl/agents"
+p=$(cd -P "$tmp/p" && pwd)
+: > "$tmp/calls"
+bin/sbx-up -y -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub"
+grep -q "^run --name hub-shell .*/shell-base $p/hub $p/notes:ro $p/lib -- -l$" "$tmp/calls"
+printf '%s\n' "$p/notes:ro" "$p/lib" | cmp - "$XDG_STATE_HOME/sbx-up/mounts/hub-shell"
+# Without -m nothing changes: the project is the only workspace, and an old record goes.
+bin/sbx-up -y -m "$tmp/p/notes" shell "$tmp/p/hub2"
+test -s "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
+: > "$tmp/calls"
+bin/sbx-up -y shell "$tmp/p/hub2"
+grep -q "^run --name hub2-shell --kit [^ ]* $root/shell-base $p/hub2 -- -l$\\|^run --name hub2-shell $root/shell-base $p/hub2 -- -l$" "$tmp/calls"
+test ! -e "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
+# Refusals, each before anything runs.
+for case in "$tmp/p/nope:not a directory" "$tmp/p/link:symlink" "$tmp/p/a,b:contains" \
+    "$tmp/p/a b:contains" "/:that is /" "$tmp:home folder" "$(dirname "$tmp"):home folder" \
+    "$tmp/.ssh:hidden" "$tmp/Library/x:Library" "$root:sandbox-templates" \
+    "$root/bin:sandbox-templates" "$tmp/p/hub:the project" "$tmp/p/hub/sub:the project" \
+    "$tmp/p\:rw:contains the project" "$tmp/p/deep\:rw:git repository" "$tmp/p/wrepo\:rw:git repository"; do
+  path=${case%:*}; path=${path//\\:/:}
+  refuse -m "$path" shell "$tmp/p/hub"
+  grep -q "refusing -m .*${case##*:}" "$tmp/error"
+done
+# A relative path from a folder whose own path has a ':' is refused after resolving.
+mkdir -p "$tmp/p/c:d/e"
+(cd "$tmp/p/c:d" && ! "$root/bin/sbx-up" -y -m e shell "$tmp/p/hub" 2> "$tmp/error")
+grep -q 'full path' "$tmp/error"
+# A read-write mount that can't be scanned whole is refused.
+if [ "$(id -u)" != 0 ]; then
+  mkdir -p "$tmp/p/closed/shut"; chmod 000 "$tmp/p/closed/shut"
+  refuse -m "$tmp/p/closed:rw" shell "$tmp/p/hub"
+  grep -q 'cannot look through' "$tmp/error"
+  chmod 755 "$tmp/p/closed/shut"
+fi
+refuse -m "$tmp/p/notes" -m "$tmp/p/notes:ro" shell "$tmp/p/hub"
+grep -q 'given twice' "$tmp/error"
+for cmd in "sealed shell" "kit" "unlock" "rebuild-open" "reopen"; do
+  refuse -m "$tmp/p/notes" $cmd
+  grep -q -- '-m does not go with' "$tmp/error"
+done
+# The hub case: a read-only mount may contain sandbox-templates and the project, not read-write.
+: > "$tmp/calls"
+SBX_TEMPLATES_DIR="$tmp/p/outer/tpl" bin/sbx-up -y -m "$tmp/p/outer" shell "$tmp/p/hub"
+grep -q " $p/hub $p/outer:ro -- -l$" "$tmp/calls"
+SBX_TEMPLATES_DIR="$tmp/p/outer/tpl" refuse -m "$tmp/p/outer:rw" shell "$tmp/p/hub"
+grep -q 'contains sandbox-templates' "$tmp/error"
+printf '%s\n' "$p/notes:ro" "$p/lib" > "$XDG_STATE_HOME/sbx-up/mounts/hub-shell"
+# Reuse: sbx must list exactly the project and the recorded mounts; other -m only warns.
+export LS_JSON="[{\"name\": \"hub-shell\", \"workspaces\": [\"$p/hub\", \"$p/notes:ro\", \"$p/lib\"]}]"
+: > "$tmp/calls"
+bin/sbx-up -y -m "$tmp/p/lib:rw" shell "$tmp/p/hub" 2> "$tmp/error"
+grep -qx 'run --name hub-shell -- -l' "$tmp/calls"
+grep -q 'keeps the mounts it was created with' "$tmp/error"
+# A repo cloned into a recorded read-write mount since is refused on reuse, also as .GIT.
+mkdir -p "$tmp/p/lib/clone/.GIT"
+refuse shell "$tmp/p/hub"
+grep -q 'no longer passes' "$tmp/error"
+refuse -m "$tmp/p/lib:rw" shell "$tmp/p/hub2"
+grep -q 'git repository' "$tmp/error"
+rm -rf "$tmp/p/lib/clone"
+# Bare repos too (HEAD, also a symlink), also as the mount itself.
+mkdir -p "$tmp/p/lib/backup.git/hooks"; ln -s refs/heads/main "$tmp/p/lib/backup.git/HEAD"
+refuse -m "$tmp/p/lib:rw" shell "$tmp/p/hub2"
+grep -q 'git repository' "$tmp/error"
+refuse -m "$tmp/p/lib/backup.git:rw" shell "$tmp/p/hub2"
+refuse -m "$tmp/p/lib/backup.git/hooks:rw" shell "$tmp/p/hub2"
+grep -q 'inside a git repository' "$tmp/error"
+rm -rf "$tmp/p/lib/backup.git"
+# inside compares folders, not strings: another spelling of the same folder still counts.
+source <(sed -n '/^inside() {/,/^}/p' bin/sbx-up)
+inside "$tmp/p/hub/sub" "$tmp/p/./hub"
+! inside "$tmp/p/notes" "$tmp/p/hub"
+! inside relative/path "$tmp/p"
+source <(sed -n '/^contains() {/,/^}/p' bin/sbx-up)
+contains "$tmp/p" "$tmp/p/hub/sub"
+# A folder named head next to a mount is no repo; a HEAD file in an unreadable parent still is.
+mkdir -p "$tmp/p/head" "$tmp/p/open/inner"
+bin/sbx-up -y -m "$tmp/p/open/inner:rw" shell "$tmp/p/hub2"
+if [ "$(id -u)" != 0 ]; then
+  mkdir -p "$tmp/p/bare.git/hooks"; touch "$tmp/p/bare.git/HEAD"; chmod 311 "$tmp/p/bare.git"
+  refuse -m "$tmp/p/bare.git/hooks:rw" shell "$tmp/p/hub2"
+  grep -q 'inside a git repository' "$tmp/error"
+  chmod 755 "$tmp/p/bare.git"
+fi
+# Read-only, a repo is fine.
+bin/sbx-up -y -m "$tmp/p/wrepo" shell "$tmp/p/hub2"
+: > "$tmp/calls"
+bin/sbx-up -y shell "$tmp/p/hub" 2> "$tmp/error"
+if grep -q 'keeps the mounts' "$tmp/error"; then echo "warned without -m" >&2; exit 1; fi
+export LS_JSON="[{\"name\": \"hub-shell\", \"workspaces\": [\"$p/hub\"]}]"
+refuse shell "$tmp/p/hub"
+grep -q "mounts $p/hub, not $p/hub, $p/notes:ro, $p/lib; refusing" "$tmp/error"
+# A project path with a newline is one workspace, not two.
+mkdir -p "$tmp/p/new
+line"
+nl=$(cd -P "$tmp/p/new
+line" && pwd)
+export LS_JSON="$(jq -nc --arg w "$nl" '[{name: "new\nline-shell", workspaces: [$w]}]')"
+: > "$tmp/calls"
+bin/sbx-up -y shell "$nl" 2>/dev/null
+grep -q '^line-shell -- -l$' "$tmp/calls"  # reused: sbx run --name <new, newline, line-shell> -- -l
+export LS_JSON="$(jq -nc --arg w "$p/new" '[{name: "new\nline-shell", workspaces: [$w, "line"]}]')"
+refuse shell "$nl"
+# A folder name ending in a newline is refused, not taken for its sibling.
+mkdir -p "$tmp/p/notes
+"
+(cd "$tmp/p/notes
+" && ! "$root/bin/sbx-up" -y -m .:rw shell "$tmp/p/hub" 2> "$tmp/error")
+grep -q 'whitespace' "$tmp/error"
+unset LS_JSON
+# rebuild-open and reopen pass the recorded mounts first, quoted for eval.
+source <(sed -n '/^mounts_record() {/,/^}/p; /^recorded_mounts() {/,/^}/p' bin/sbx-up)
+test "$(recorded_mounts hub-shell)" = "-m $p/notes:ro -m $p/lib:rw "
+eval "set -- $(recorded_mounts hub-shell)"
+test "$#" = 4 && test "$2" = "$p/notes:ro" && test "$4" = "$p/lib:rw"
+test -z "$(recorded_mounts none-shell)"
+# The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
+printf 'n\n' | python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
+  bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" > "$tmp/prompt" 2>&1 || true
+grep -q 'notes (ro)' "$tmp/prompt"
+grep -q 'lib (rw)' "$tmp/prompt"
+
 echo '  - uses: docker://registry.example.invalid/tool:latest' > "$tmp/.github/workflows/test.yml"
 if bash .github/scripts/verify-action-shas.sh "$tmp" > "$tmp/result" 2>&1; then exit 1; fi
 grep -q 'unsupported container action' "$tmp/result"

@@ -4,7 +4,7 @@
 # Run on the host (where sbx is), from a project directory. Put this repo's bin/ on PATH, or
 # symlink this file into a directory on PATH; it finds the repo through its own location.
 #
-#   sbx-up [-n] [-r] [-y] shell   [+ADDON...] [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/
+#   sbx-up [-n] [-r] [-y] [-m PATH...] shell   [+ADDON...] [PATH] [-- ARGS...]  shell-base + the project's .sbx-kits/
 #                                            mixins, opens bash
 #   sbx-up [-n] [-r] [-y] AGENT   [+ADDON...] [PATH] [-- ARGS...]  ... + the agent's mixin (agents/AGENT.ref), starts
 #                                            the agent: claude (Claude Code), antigravity (agy),
@@ -40,6 +40,15 @@
 #          line of agents/AGENT.ref (`claude --permission-mode auto`: claude-mixin seeds
 #          settings.json with defaultMode bypassPermissions; the flag starts the session in auto
 #          mode instead).
+#   -m     PATH[:ro|:rw], repeatable: also mount the host folder PATH, at the same path, read-only
+#          unless :rw is given (shell, all, agents; not sealed). Refused: /, $HOME or anything
+#          containing it, hidden folders (~/.ssh, ~/.config, ...), ~/Library, symlinks, paths with
+#          ':', ',' or whitespace, this repo and the project (or anything inside them); with :rw
+#          also anything containing this repo, the project or any git repo (also bare, also at
+#          its top). Recorded in
+#          ${XDG_STATE_HOME:-~/.local/state}/sbx-up/mounts/<sandbox>: a reused sandbox keeps its
+#          mounts (sbx-up warns when -m asks for others; -r changes them), and rebuild-open and
+#          reopen pass them on.
 #   -n     print the commands instead of running them (no prompt)
 #   -y     start without asking: by default sbx-up shows the sandbox, the directory it mounts and
 #          the kits it applies, and waits for a y on the terminal. Required when there is no
@@ -59,6 +68,7 @@
 # asks for confirmation, e.g.:
 #   sandbox  shop-claude (create)
 #   mounts   ~/projects/shop
+#            ~/projects (ro)                (with -m ~/projects)
 #   kits     ~/projects/sandbox-templates/shell-base
 #            sbx/claude-mixin:2.1.330@sha256:ae80...
 #            ~/projects/shop/.sbx-kits/project
@@ -236,10 +246,19 @@ tilde() {
   esac
 }
 
+# The paths set_lock locks in a project, on one line, as the prompt shows them.
+#   lock_list ~/projects/notes (git, no .sbx-kits/)  =>  .git/hooks .git/config .sbx-kits (new, empty)
+lock_list() {
+  local locks
+  locks="$(existing_lock_paths "$1" | tr '\n' ' ')"
+  [ -e "$1/.sbx-kits" ] || [ -L "$1/.sbx-kits" ] || locks+=".sbx-kits (new, empty) "
+  printf '%s\n' "${locks% }"
+}
+
 # Shows what is about to start and asks on the terminal; exits unless the answer is y or yes.
 # Skipped with -y and for -n. Reads globals NAME, PROJECT, REPO, KITS, REUSE, EXISTS, SEALED.
 confirm() {
-  local action="create" first=1 item answer locks
+  local action="create" first=1 item answer locks extra
   if [ -n "$REUSE" ]; then
     action="reuse"
   elif [ -n "$EXISTS" ]; then
@@ -248,6 +267,13 @@ confirm() {
   {
     printf 'sandbox  %s (%s)\n' "$NAME" "$action"
     printf 'mounts   %s\n' "$(tilde "$PROJECT")"
+    if [ -n "$REUSE" ]; then extra=(${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"}); else extra=(${MOUNTS[@]+"${MOUNTS[@]}"}); fi
+    for item in ${extra[@]+"${extra[@]}"}; do
+      case "$item" in
+        *:ro) printf '         %s (ro)\n' "$(tilde "${item%:ro}")" ;;
+        *) printf '         %s (rw)\n' "$(tilde "$item")" ;;
+      esac
+    done
     if [ -n "$REUSE" ]; then
       printf 'kits     as created (sbx-up -r to apply the current ones)\n'
     else
@@ -258,9 +284,8 @@ confirm() {
       done
     fi
     if [ -z "$SEALED" ]; then
-      locks="$(existing_lock_paths "$PROJECT" | tr '\n' ' ')"
-      [ -e "$PROJECT/.sbx-kits" ] || [ -L "$PROJECT/.sbx-kits" ] || locks+=".sbx-kits (new, empty) "
-      [ -z "$locks" ] || printf 'locks    %s\n' "${locks% }"
+      locks="$(lock_list "$PROJECT")"
+      [ -z "$locks" ] || printf 'locks    %s\n' "$locks"
     fi
   } >&2
   ask_tty "Start? [y/N] "
@@ -324,7 +349,7 @@ add_terminal() {
       ;;
     *)
       flavor="${name##*-}"
-      cmd="$flavor$(all_agent "$flavor" "$args")$(recorded_addons "$name") $(printf '%q' "$cwd")"
+      cmd="$(recorded_mounts "$name")$flavor$(all_agent "$flavor" "$args")$(recorded_addons "$name") $(printf '%q' "$cwd")"
       if [ -z "$cwd" ] || [ "$(sandbox_name "$cwd" "$flavor")" != "$name" ]; then
         echo "sbx-up: skipping $name: its directory ${cwd:-(unknown)} is not the project" >&2
         return 0
@@ -669,6 +694,112 @@ recorded_addons() {
   return 0
 }
 
+# Where sbx-up records the extra mounts (-m) a sandbox was created with, one per line, in the form
+# sbx ls --json lists them under workspaces: PATH:ro, or PATH for read-write.
+mounts_record() {
+  printf '%s/sbx-up/mounts/%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1"
+}
+
+# "-m PATH:ro -m PATH:rw " for a sandbox's recorded mounts, for the command that rebuilds or
+# reopens it (it goes first: -m is a leading flag).
+#   recorded_mounts hub-claude  (record: "/Users/me/projects:ro")  =>  '-m /Users/me/projects:ro '
+recorded_mounts() {
+  local file line
+  file="$(mounts_record "$1")"
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      *:ro) printf -- '-m %q ' "$line" ;;  # %q: the result goes through eval and into a terminal
+      *) printf -- '-m %q ' "$line:rw" ;;
+    esac
+  done <"$file"
+  return 0
+}
+
+# True if folder $1 is folder $2 or inside it. Compares folders, not path strings (test -ef: same
+# device and inode), so macOS's case-insensitive names and firmlinks (/System/Volumes/Data/Users
+# is /Users) can't slip past.
+#   inside /Users/me/projects/shop /Users/me/projects  =>  true
+inside() {
+  local up="$1"
+  [ -e "$2" ] || return 1
+  case "$up" in /*) ;; *) return 1 ;; esac
+  while :; do
+    [ ! "$up" -ef "$2" ] || return 0
+    [ "$up" != / ] || return 1
+    up="$(dirname "$up")"
+  done
+}
+
+# True if folder $1 contains folder $2 (or is it), also through macOS's data volume, where
+# /Users/me is /System/Volumes/Data/Users/me: walking up from /Users/me never meets that path.
+#   contains /System/Volumes/Data /Users/me  =>  true (on macOS)
+contains() {
+  inside "$2" "$1" || { [ -e "/System/Volumes/Data$2" ] && inside "/System/Volumes/Data$2" "$1"; }
+}
+
+# Checks one -m PATH[:ro|:rw] and prints it the way sbx takes and lists it (PATH:ro, or PATH for
+# read-write: sbx would read a :rw suffix as the target path); exits with a reason otherwise.
+# Read-only by default. Refuses what would expose or let the sandbox change what the host trusts.
+#   resolve_mount ~/projects            =>  /Users/me/projects:ro
+#   resolve_mount ~/notes:rw            =>  /Users/me/notes
+#   resolve_mount ~/.ssh                =>  sbx-up: refusing -m ~/.ssh: ...
+resolve_mount() {
+  local spec="$1" path mode resolved home repo
+  case "$spec" in
+    *:ro) path="${spec%:ro}"; mode=ro ;;
+    *:rw) path="${spec%:rw}"; mode=rw ;;
+    *) path="$spec"; mode=ro ;;
+  esac
+  refuse_mount() { echo "sbx-up: refusing -m $spec: $1" >&2; exit 1; }
+  case "$path" in
+    "") refuse_mount "no path" ;;
+    *[:,[:space:]]*) refuse_mount "the path contains ':', ',' or whitespace" ;;
+  esac
+  while [ "$path" != / ] && [ "${path%/}" != "$path" ]; do path="${path%/}"; done
+  [ ! -L "$path" ] || refuse_mount "it is a symlink; give the path it points to"
+  [ -d "$path" ] || refuse_mount "not a directory"
+  # The x keeps a trailing newline of the folder name, which $(...) would strip.
+  resolved="$(cd -P "$path" && pwd && echo x)" || refuse_mount "cannot open it"
+  resolved="${resolved%$'\n'x}"
+  case "$resolved" in *[:,[:space:]]*) refuse_mount "its full path $resolved contains ':', ',' or whitespace" ;; esac
+  [ -n "${HOME:-}" ] || refuse_mount "\$HOME is not set"
+  home="$(cd -P "$HOME" && pwd)" || refuse_mount "cannot resolve \$HOME"
+  repo="$(cd -P "$REPO" && pwd)" || refuse_mount "cannot resolve $REPO"
+  local project="$PROJECT"
+  [ ! "$resolved" -ef / ] || refuse_mount "that is /"
+  contains "$resolved" "$home" && refuse_mount "it is or contains your home folder"
+  case "$resolved/" in */.*) refuse_mount "hidden folders (like ~/.ssh or ~/.config) are never mounted" ;; esac
+  inside "$resolved" "$home/Library" && refuse_mount "~/Library is never mounted"
+  inside "$resolved" "$repo" && refuse_mount "it is or is inside sandbox-templates"
+  inside "$resolved" "$project" && refuse_mount "it is or is inside the project, which is mounted already"
+  if [ "$mode" = rw ]; then
+    contains "$resolved" "$repo" && refuse_mount "it contains sandbox-templates; mount it read-only"
+    contains "$resolved" "$project" && refuse_mount "it contains the project; mount it read-only"
+    # A git repo in it would get hooks and config the host runs and obeys. So none at all: no
+    # .git and no HEAD (a bare repo) anywhere, the top included. -iname: macOS volumes ignore
+    # case, so .GIT counts too. A plain file named HEAD is refused as well; mount it read-only.
+    local found
+    found="$(find "$resolved" \( -iname .git -o \( -iname HEAD ! -type d \) \) -print -quit 2>/dev/null)" ||
+      refuse_mount "cannot look through all of it for git repositories"
+    [ -z "$found" ] ||
+      refuse_mount "it holds a git repository ($found); mount it read-only"
+    # ... nor be inside one: the hooks/ of a bare repo, say. Tested by name, which needs no read
+    # access to the folder (and matches .GIT where the volume ignores case, as git does there).
+    local up="$resolved"
+    while [ "$up" != / ]; do
+      up="$(dirname "$up")"
+      if [ -e "$up/.git" ] || [ -L "$up/.git" ] || [ -f "$up/HEAD" ] || [ -L "$up/HEAD" ]; then
+        refuse_mount "it is inside a git repository ($up); mount it read-only"
+      fi
+    done
+    printf '%s\n' "$resolved"
+  else
+    printf '%s:ro\n' "$resolved"
+  fi
+}
+
 # True for the flavors sbx-up starts: shell, all, every agent, and agent lists in their sorted
 # form (antigravity.claude, see list_flavor).
 is_flavor() {
@@ -729,12 +860,14 @@ BUILD_ONLY=""
 YES=""
 REOPEN=""
 REOPEN_CMD=()
+MOUNT_SPECS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -n) DRY_RUN=1; shift ;;
     -r) REBUILD=1; shift ;;
     -b) BUILD_ONLY=1; REBUILD=1; shift ;;
     -y) YES=1; shift ;;
+    -m) [ $# -ge 2 ] || usage; MOUNT_SPECS+=("$2"); shift 2 ;;
     -h|--help) usage 0 ;;
     *) break ;;
   esac
@@ -751,6 +884,20 @@ fi
 SEALED=""
 SEALED_NAME=""
 SEALED_KEEP=""
+# -m only goes with a project sandbox: sealed mounts nothing from the host, and kit, unlock,
+# rebuild-open and reopen start nothing (the last two pass on each sandbox's recorded mounts).
+case "${1:-}" in
+  sealed|kit|unlock|rebuild-open|reopen)
+    if [ ${#MOUNT_SPECS[@]} -gt 0 ]; then
+      if [ "$1" = sealed ]; then
+        echo "sbx-up: -m does not go with sealed: a sealed sandbox mounts nothing from the host" >&2
+      else
+        echo "sbx-up: -m does not go with $1" >&2
+      fi
+      exit 2
+    fi
+    ;;
+esac
 case "${1:-}" in
   sealed)
     SEALED=1
@@ -850,6 +997,16 @@ if [ $# -gt 0 ]; then
   ARGS=("$@")
 fi
 
+# -m: extra workspaces after the project, in sbx's form (PATH:ro, or PATH for read-write).
+MOUNTS=()
+for spec in ${MOUNT_SPECS[@]+"${MOUNT_SPECS[@]}"}; do
+  mount="$(resolve_mount "$spec")" || exit 1
+  case " ${MOUNTS[*]+${MOUNTS[*]}} " in
+    *" ${mount%:ro} "*|*" ${mount%:ro}:ro "*) echo "sbx-up: -m $spec is given twice" >&2; exit 1 ;;
+  esac
+  MOUNTS+=("$mount")
+done
+
 # Adds an agent's pinned mixin to KITS.
 #   add_agent_kit claude  =>  KITS+=(--kit sbx/claude-mixin:2.1.333@sha256:13d4...)
 add_agent_kit() {
@@ -929,19 +1086,34 @@ fi
 # list its sandboxes (e.g. still restarting after an update), an existing one would look missing
 # and be created again from scratch.
 #   sbx ls --json  =>  [{"name": "shop-claude", "workspaces": ["/Users/me/projects/shop"], ...}]
+# Besides PROJECT it must mount exactly the extra mounts recorded for it (-m), in that order:
+#   record "/Users/me/projects:ro"  =>  workspaces must be ["/Users/me/notes", "/Users/me/projects:ro"]
 check_workspace() {
-  local list workspace
+  local list workspace expected record line
   list="$(sbx ls --json)" || { echo "sbx-up: sbx ls failed, is sbx running?" >&2; exit 1; }
   command -v jq >/dev/null 2>&1 || { echo "sbx-up: jq not found (part of macOS 15+)" >&2; exit 1; }
   list="$(jq -c '. // [] | if type == "array" and all(.[]; type == "object") then . else error end' \
     <<<"$list" 2>/dev/null)" || { echo "sbx-up: cannot read sbx ls --json output" >&2; exit 1; }
   EXISTS=""
+  RECORDED_MOUNTS=()
   jq -e --arg n "$NAME" 'any(.[]; .name == $n)' <<<"$list" >/dev/null || return 0
   EXISTS=1
-  workspace="$(jq -r --arg n "$NAME" 'first(.[] | select(.name == $n)) | .workspaces
-    | if type == "array" and length == 1 and (.[0] | type) == "string" then .[0] else "" end' <<<"$list")"
-  if [ "$workspace" != "$PROJECT" ]; then
-    echo "sbx-up: $NAME mounts ${workspace:-an unknown workspace}, not $PROJECT; refusing reuse or removal" >&2
+  record="$(mounts_record "$NAME")"
+  if [ -f "$record" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -z "$line" ] || RECORDED_MOUNTS+=("$line")
+    done <"$record"
+  fi
+  expected="$(jq -nc '$ARGS.positional' --args "$PROJECT" ${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"})"
+  if ! jq -e --arg n "$NAME" --argjson w "$expected" \
+       'first(.[] | select(.name == $n)) | .workspaces == $w' <<<"$list" >/dev/null; then
+    workspace="$(jq -r --arg n "$NAME" 'first(.[] | select(.name == $n)) | .workspaces
+      | if type == "array" and all(.[]; type == "string") then join(", ") else "" end' <<<"$list")"
+    if [ ${#RECORDED_MOUNTS[@]} -eq 0 ]; then
+      echo "sbx-up: $NAME mounts ${workspace:-an unknown workspace}, not $PROJECT; refusing reuse or removal" >&2
+    else
+      echo "sbx-up: $NAME mounts ${workspace:-an unknown workspace}, not $(jq -r 'join(", ")' <<<"$expected"); refusing reuse or removal" >&2
+    fi
     exit 1
   fi
 }
@@ -958,14 +1130,44 @@ if [ -n "$EXISTS" ] && [ -z "$REBUILD" ] && { [ -z "$SEALED" ] || [ -n "$SEALED_
       echo "sbx-up: $NAME was created without +$a; sbx-up -r ... to add it" >&2
     fi
   done
+  # It keeps its mounts too: say so when -m asks for others.
+  if [ ${#MOUNTS[@]} -gt 0 ] && [ "${MOUNTS[*]}" != "${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}" ]; then
+    echo "sbx-up: $NAME keeps the mounts it was created with (${RECORDED_MOUNTS[*]:-none}); sbx-up -r ... to change them" >&2
+  fi
 fi
+
+# The mounts the sandbox gets: the recorded ones on reuse, else the -m ones.
+if [ -n "$REUSE" ]; then
+  SANDBOX_MOUNTS=(${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"})
+else
+  SANDBOX_MOUNTS=(${MOUNTS[@]+"${MOUNTS[@]}"})
+fi
+
+# Checks SANDBOX_MOUNTS again: the folders may have changed since they were checked or recorded (a
+# repo cloned into a read-write one).
+recheck_mounts() {
+  local mount spec
+  for mount in ${SANDBOX_MOUNTS[@]+"${SANDBOX_MOUNTS[@]}"}; do
+    case "$mount" in *:ro) spec="$mount" ;; *) spec="$mount:rw" ;; esac
+    # It must still pass and still be the same folder (an ancestor swapped for a symlink isn't).
+    if [ "$(resolve_mount "$spec")" != "$mount" ]; then
+      [ -z "$REUSE" ] || echo "sbx-up: $NAME's recorded mount no longer passes; sbx-up -r ... to start it without" >&2
+      exit 1
+    fi
+  done
+}
+[ -z "$REUSE" ] || recheck_mounts
 
 if [ -z "$YES" ] && [ -z "$DRY_RUN" ]; then
   confirm
   # Another sbx-up may have replaced the sandbox while the prompt waited: check again.
   was="$EXISTS"
+  was_mounts="${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}"
   check_workspace
-  [ "$EXISTS" = "$was" ] || { echo "sbx-up: $NAME changed while waiting, not continuing" >&2; exit 1; }
+  if [ "$EXISTS" != "$was" ] || [ "${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}" != "$was_mounts" ]; then
+    echo "sbx-up: $NAME changed while waiting, not continuing" >&2; exit 1
+  fi
+  recheck_mounts
 fi
 
 # Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
@@ -984,6 +1186,13 @@ if [ -z "$REUSE" ] && [ -z "$DRY_RUN" ]; then
   RECORD_NEW="$(dirname "$RECORD")/.$NAME.new"
   mkdir -p "$(dirname "$RECORD")"
   if [ ${#RECORD_LINES[@]} -gt 0 ]; then printf '%s\n' "${RECORD_LINES[@]}"; fi >"$RECORD_NEW"
+  # The mounts the same way; without -m, an old record of a removed sandbox goes.
+  MOUNTS_RECORD="$(mounts_record "$NAME")"
+  MOUNTS_RECORD_NEW="$(dirname "$MOUNTS_RECORD")/.$NAME.new"
+  if [ ${#MOUNTS[@]} -gt 0 ]; then
+    mkdir -p "$(dirname "$MOUNTS_RECORD")"
+    printf '%s\n' "${MOUNTS[@]}" >"$MOUNTS_RECORD_NEW"
+  fi
 fi
 
 # Remove the sandbox being replaced before touching its workspace: if removal fails, set -e stops
@@ -992,7 +1201,10 @@ if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
   echo "sbx-up: removing existing sandbox $NAME" >&2
   run sbx rm -f "$NAME"
 fi
-[ -z "$RECORD" ] || mv -f "$RECORD_NEW" "$RECORD"
+if [ -n "$RECORD" ]; then
+  mv -f "$RECORD_NEW" "$RECORD"
+  if [ ${#MOUNTS[@]} -gt 0 ]; then mv -f "$MOUNTS_RECORD_NEW" "$MOUNTS_RECORD"; else rm -f "$MOUNTS_RECORD"; fi
+fi
 
 # A fresh sealed start empties its workspace (a kept one being reused or rebuilt with -r -k keeps
 # it, and only gets it back if it went missing).
@@ -1032,6 +1244,7 @@ CMD=(sbx run --name "$NAME")
 [ -n "$BUILD_ONLY" ] || [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ] || CMD+=(--rm)
 [ ${#KITS[@]} -eq 0 ] || CMD+=("${KITS[@]}")
 CMD+=("$REPO/shell-base" "$PROJECT")
+[ ${#MOUNTS[@]} -eq 0 ] || CMD+=("${MOUNTS[@]}")
 [ -n "$BUILD_ONLY" ] || [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")
 
 if [ -n "$DRY_RUN" ]; then
