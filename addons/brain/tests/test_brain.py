@@ -248,7 +248,8 @@ class BrainTest(unittest.TestCase):
                     '<link rel="stylesheet" href="//example.invalid/s.css">\n'
                     '<style>body { background: url("http://example.invalid/b.png") }</style>\n'
                     '<img src="local.png">\n'
-                    '<link rel="icon"\n  href="https://example.invalid/i.png">\n')
+                    '<link rel="icon"\n  href="https://example.invalid/i.png">\n'
+                    '<script>let data = 1;\n// a comment\nimg.src = "a.png";</script>\n')
         os.symlink("/etc/passwd", os.path.join(docs, "secret.html"))
         rc, out = self.check_json()
         self.assertEqual(rc, 1)
@@ -295,6 +296,24 @@ class BrainTest(unittest.TestCase):
         self.write_tasks([self.task("t-bbbb", "done", done="2026-02-31T10:00Z")])
         self.run_brain("add", "still works")
 
+    def test_symlinked_task_file_is_refused(self):
+        other = os.path.join(self.tmp, "other")
+        os.mkdir(other)
+        self.run_brain("init", cwd=other)
+        self.run_brain("add", "theirs", cwd=other)
+        self.run_brain("init")
+        os.remove(os.path.join(self.root, ".brain", "tasks.json"))
+        os.symlink(os.path.join(other, ".brain", "tasks.json"),
+                   os.path.join(self.root, ".brain", "tasks.json"))
+        self.assertEqual(self.run_brain("add", "x", check=False).returncode, 1)
+        self.assertTrue(os.path.islink(os.path.join(self.root, ".brain", "tasks.json")))
+        self.assertEqual(len(self.tasks(other)), 1)
+
+    def test_fresh_clone_without_tasks(self):
+        self.run_brain("init")
+        os.remove(os.path.join(self.root, ".brain", "tasks.json"))
+        self.assertEqual(self.check_json(self.root), (0, {"ok": True, "errors": []}))
+
     def test_blank_waiting_reason(self):
         self.run_brain("init")
         a = self.run_brain("add", "A").stdout.strip()
@@ -306,9 +325,12 @@ class BrainTest(unittest.TestCase):
         self.write_tasks([done])
         self.write_tasks([done], "archive/2026-11.json")
         self.assertEqual(self.run_brain("move", "t-aaaa", "next", check=False).returncode, 1)
-        # an open task is never dropped, even if an old archive holds its id
+        # a task is never dropped unless the archive holds the same copy
         self.write_tasks([self.task("t-aaaa")])
         self.run_brain("add", "x")
+        self.assertIn("t-aaaa", [t["id"] for t in self.tasks()])
+        self.write_tasks([self.task("t-aaaa", "done", done="2026-12-19T10:00Z")])
+        self.run_brain("add", "y")
         self.assertIn("t-aaaa", [t["id"] for t in self.tasks()])
 
     def test_worktree_check_uses_branch_docs(self):
@@ -330,6 +352,11 @@ class BrainTest(unittest.TestCase):
         files = {e["file"] for e in json.loads(self.run_brain(
             "check", "--json", cwd=wt, check=False).stdout)["errors"]}
         self.assertIn(".brain/project.json", files)
+        # a worktree without .brain/ is checked as it is, not against the main checkout
+        shutil.rmtree(os.path.join(wt, ".brain"))
+        self.assertEqual(self.run_brain("check", cwd=wt, check=False).returncode, 1)
+        os.symlink(os.path.join(self.root, ".brain"), os.path.join(wt, ".brain"))
+        self.assertEqual(self.run_brain("check", cwd=wt, check=False).returncode, 1)
 
     # ------------------------------------------------------------ git worktrees
 

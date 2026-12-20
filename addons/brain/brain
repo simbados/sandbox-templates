@@ -41,7 +41,8 @@ GITIGNORE = "tasks.json\narchive/\n.lock\n.tmp-*\n"
 # External resources in docs. Plain <a href> links are fine; anything the page loads is not.
 EXT = r"""\s*["']?\s*(?:https?:)?//"""
 EXTERNAL = [
-    re.compile(r"""\b(?:src|srcset|poster|data|action)\s*=\s*["']?[^"'>]*?(?:https?:)?//""", re.I),
+    re.compile(r"""<[^>]*\s(?:src|poster|data|action)\s*=""" + EXT, re.I),
+    re.compile(r"""<[^>]*\ssrcset\s*=\s*["'][^"'>]*(?:https?:)?//""", re.I),
     re.compile(r"""<link\b[^>]*\bhref\s*=""" + EXT, re.I),
     re.compile(r"""url\(""" + EXT, re.I),
     re.compile(r"""@import\s+(?:url\()?""" + EXT, re.I),
@@ -133,8 +134,6 @@ def find_roots(start=None, walk=True):
     if here != root:
         if os.path.islink(os.path.join(here, ".brain")):
             raise BrainError(f"{here}/.brain is a symlink; refusing to use it")
-        if not os.path.isdir(os.path.join(here, ".brain")):
-            here = root
     return root, here
 
 
@@ -173,6 +172,8 @@ def write_json(path, data):
 
 
 def load_tasks(path, missing_ok=False):
+    if os.path.islink(path):
+        raise BrainError(f"{path} is a symlink; refusing to use it")
     if missing_ok and not os.path.exists(path):
         return []
     data = read_json(path)
@@ -187,14 +188,19 @@ def tidy(task):
     return {k: task[k] for k in ORDER if k in task}
 
 
-def archive_ids(brain):
-    ids = set()
+def archived(brain):
+    """Every archived task by id."""
+    tasks = {}
     folder = os.path.join(brain, "archive")
     if os.path.isdir(folder):
-        for name in os.listdir(folder):
+        for name in sorted(os.listdir(folder)):
             if ARCHIVE_RE.match(name):
-                ids.update(t.get("id") for t in load_tasks(os.path.join(folder, name)))
-    return ids
+                tasks.update((t.get("id"), t) for t in load_tasks(os.path.join(folder, name)))
+    return tasks
+
+
+def archive_ids(brain):
+    return set(archived(brain))
 
 
 def archive_old(brain, tasks):
@@ -230,8 +236,8 @@ def changing(root):
         fcntl.flock(fd, fcntl.LOCK_EX)
         path = os.path.join(brain, "tasks.json")
         tasks = load_tasks(path, missing_ok=True)
-        archived = archive_ids(brain)
-        tasks[:] = [t for t in tasks if not (t.get("state") == "done" and t.get("id") in archived)]
+        old = archived(brain)
+        tasks[:] = [t for t in tasks if tidy(t) != old.get(t.get("id"))]
         yield tasks
         tasks[:] = archive_old(brain, tasks)
         write_json(path, {"schema": SCHEMA, "tasks": [tidy(t) for t in tasks]})
@@ -399,24 +405,32 @@ def check(root, docs_root=None):
     def err(file, message, task=None, field=None):
         errors.append({"file": file, "task": task, "field": field, "message": message})
 
-    brain = os.path.join(root, ".brain")
-    if os.path.islink(brain) or not os.path.isdir(brain):
-        err(".brain", f"no .brain/ folder in {root}")
-        return errors
-    for folder, dirs, files in os.walk(brain):
-        for name in dirs + files:
-            path = os.path.join(folder, name)
-            if os.path.islink(path):
-                err(os.path.relpath(path, root), "is a symlink")
-    links = {e["file"] for e in errors}
+    def symlinks(base):
+        """The .brain/ paths under base that are symlinks (reported), or None if .brain/ itself is
+        one or is missing (reported)."""
+        brain = os.path.join(base, ".brain")
+        if os.path.islink(brain) or not os.path.isdir(brain):
+            err(".brain", f"no .brain/ folder in {base}" if not os.path.islink(brain)
+                else f"{brain} is a symlink")
+            return None
+        found = set()
+        for folder, dirs, files in os.walk(brain):
+            for name in dirs + files:
+                path = os.path.join(folder, name)
+                if os.path.islink(path):
+                    found.add(os.path.relpath(path, base))
+                    err(os.path.relpath(path, base), "is a symlink")
+        return found
 
     unread = object()
 
-    def load(rel):
+    def load(base, links, rel, missing_ok=False):
         if rel in links:
             return unread
-        path = os.path.join(root, rel)
+        path = os.path.join(base, rel)
         if not os.path.exists(path):
+            if missing_ok:
+                return {"schema": SCHEMA, "tasks": []}
             err(rel, "is missing")
             return unread
         try:
@@ -426,19 +440,17 @@ def check(root, docs_root=None):
             err(rel, f"is not valid JSON: {e}")
             return unread
 
-    # project.json and docs/ are committed: in a worktree, the branch's copies are checked.
+    # Tasks come from root. project.json and docs/ are committed, so in a worktree (docs_root)
+    # the branch's copies are checked.
     docs_root = docs_root or root
-    if docs_root != root:
-        for folder, dirs, files in os.walk(os.path.join(docs_root, ".brain")):
-            for name in dirs + files:
-                path = os.path.join(folder, name)
-                if os.path.islink(path):
-                    rel = os.path.relpath(path, docs_root)
-                    links.add(rel)
-                    err(rel, "is a symlink")
-    task_root, root = root, docs_root
-    project = load(".brain/project.json")
-    root = task_root
+    links = symlinks(root)
+    if links is None:
+        return errors
+    doc_links = links if docs_root == root else symlinks(docs_root)
+    if doc_links is None:
+        return errors
+    brain = os.path.join(root, ".brain")
+    project = load(docs_root, doc_links, ".brain/project.json")
     if project is not unread:
         if not isinstance(project, dict):
             err(".brain/project.json", "is not an object")
@@ -452,7 +464,7 @@ def check(root, docs_root=None):
             if not isinstance(project.get("summary"), str):
                 err(".brain/project.json", "must be a string", field="summary")
 
-    files = {".brain/tasks.json": load(".brain/tasks.json")}
+    files = {".brain/tasks.json": load(root, links, ".brain/tasks.json", missing_ok=True)}
     archive = os.path.join(brain, "archive")
     if os.path.isdir(archive) and ".brain/archive" not in links:
         for name in sorted(os.listdir(archive)):
@@ -460,7 +472,7 @@ def check(root, docs_root=None):
             if not ARCHIVE_RE.match(name):
                 err(rel, "archive files are named YYYY-MM.json")
             elif rel not in links:
-                files[rel] = load(rel)
+                files[rel] = load(root, links, rel)
 
     tasks = {}
     for rel, data in files.items():
@@ -536,7 +548,7 @@ def check(root, docs_root=None):
                 if key in t and not isinstance(t[key], str):
                     bad(key, "must be a string")
 
-    root = docs_root
+    root, links = docs_root, doc_links
     docs = os.path.join(docs_root, ".brain", "docs")
     if ".brain/docs/index.html" not in links and not os.path.isfile(os.path.join(docs, "index.html")):
         err(".brain/docs/index.html", "is missing")
