@@ -255,9 +255,11 @@ A sandbox keeps the kits it was created with, so adding orch to an existing one 
 (sbx-up warns when you ask for it without). `rebuild-open` and `reopen` keep the add-ons given
 as `+ADDON` and read the config again for the rest, so one removed from the config stays gone.
 
-In such an `all` sandbox, the agent you work with can ask the other two for a review: type
-`/cross-review` (one round) or `/cross-review 3` (up to three rounds, unattended) in claude, agy or
-codex. The skill runs `orch`, which:
+In such a sandbox, the global guidance runs cross-review automatically before pushing (0 rounds
+for small/trivial changes, 1 for medium, up to 2 for large features; falling back to a fresh,
+context-free read-only subagent when no other agent is installed). You can also invoke or override
+it manually with `/cross-review` (one round) or `/cross-review 3` (up to three rounds) in claude,
+agy or codex. The skill runs `orch`, which:
 
 - snapshots the current work, uncommitted and new files included, without touching it;
 - runs every other agent headless and read-only, in parallel, each in its own detached worktree;
