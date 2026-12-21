@@ -25,9 +25,15 @@ Adds to the notes sbx loads; where they differ, this file wins.
 
 - Never commit directly to `main`. Work in a git worktree on a new branch: `git fetch origin && git worktree add -b <branch> .worktrees/<name> origin/main` (from `HEAD` if there is no remote). Use a flat `<name>` without slashes (e.g. `feat-shortcuts` for `feat/shortcuts`), so removing the worktree leaves no empty parent directory.
 - Commit each verified step yourself, as `[type] summary` (lowercase, imperative; `feat`, `fix`, `chore`, `refactor`, `docs`, `test`), plus a body on why if needed. Commits stay unsigned.
-- When a feature is done and verified, push its branch to the project's existing remote and open a pull request there. No remote: don't push. Never push to `main`, push to any other repository, create a repository or add a remote.
+- When a feature is done, verified and reviewed (see `## Review`), push its branch to the project's existing remote and open a pull request there. No remote: don't push. Never push to `main`, push to any other repository, create a repository or add a remote.
 - On GitHub push with `gh-push-verified` (GitHub-signed commits), elsewhere with `git push`.
 - GitHub access is a bot account (a GitHub App) whose token the sbx proxy injects: `gh auth status` saying "not logged in", a 403 on `gh api user` and `permissions: false` on the repository are all expected. The bot can't change `.github/workflows/`: a push that touches them fails with 403 `Resource not accessible by integration`, so ask the user to push that branch, then open the pull request yourself.
+
+## Review
+
+- An explicit user request (`/cross-review`, "skip review", specific reviewers/rounds) or a project `AGENTS.md` rule always wins. Otherwise, before pushing: **small/trivial changes** (typos, comments, formatting, one-line doc/config tweaks) get **0 rounds**; **medium changes** (bug fixes, focused refactors, small features) get **1 round**; **large features** (multi-file features, new subsystems, security/auth/git/sandbox logic) get **up to 2 rounds** (stop early if approved).
+- If the `cross-review` skill (`orch`) and at least one other agent are installed, review with them (`orch review --self <you>`, never hardcode reviewers). Otherwise, spawn a **fresh, read-only subagent** with no implementation context — pass only the diff/base ref, a short goal, and prior findings on round 2 (never your conversation history or reasoning); ask for blocking vs. nit findings and stop early when no blocking findings remain. Never self-review in the main context: if no subagent tool exists, use `orch review -r <you>` (without `--self`) when `orch` is installed, or skip review and note in the PR that no independent reviewer was available.
+- After the last round of a pre-push review, fix clear findings, commit and run tests, then push without an extra round — note in the PR who reviewed, how many rounds ran, and whether final fixes weren't re-reviewed. If parked or disputed findings remain, ask the user before pushing.
 
 ## Documentation
 
