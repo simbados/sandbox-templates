@@ -2,50 +2,72 @@
 name: scan-dependencies
 description: >
   CRITICAL: Flags unsafe dependencies via the deps.dev Findings API. MUST be
-  called BEFORE any new package or tool is imported, installed, locked, or
-  added to dependencies. Also usable to audit existing dependencies.
+  called BEFORE a new or changed dependency is imported, installed, locked, or
+  added. Also usable to audit existing dependencies. Scans direct npm, PyPI,
+  Cargo, Go and Maven dependencies; says what to check instead for transitive
+  ones, apt, binaries, images and other system dependencies.
 ---
 
 # Scan Dependencies (deps.dev)
 
-Give each dependency a verdict: `ALLOW`, `CAUTION` or `BLOCK`.
+Verdict per dependency: `ALLOW`, `CAUTION`, `BLOCK` or `NOT COVERED`.
 
-## 1. Query
+## What to scan
 
-One batch POST for all of them. `system`: `NPM`, `PYPI`, `MAVEN`, `GO`, `CARGO`, `NUGET` or
-`RUBYGEMS`. `name`: canonical (Maven `group:artifact`; lowercase for PyPI and NuGet). Exact
-version: `versionKey`. Only a range known: `packageKey`, no version.
+Only new or changed **direct** dependencies, at the exact version that will install (for a new
+mise tool, `mise latest <tool>@<spec>`). Update them one at a time to an exact, scanned version.
+Transitive dependencies aren't scanned:
+
+- **npm, PyPI, Cargo**: the package managers' 7-day age gate in this image covers them. When a
+  lockfile changes, run the query below for only the versions that changed (a lockfile skips the
+  gate).
+  Never weaken the gate settings (`min-release-age`, `exclude-newer`, ...); report a project that
+  does.
+- **Go**: a module only requires versions older than itself. No `go get -u` and no `@latest`:
+  `go get example.com/pkg@v1.4.2`, and run it before `go mod tidy` (which fetches the newest
+  version of an import no module provides yet).
+- **Maven**: exact versions only. A version range (`[1.0,)`) or a Gradle dynamic version (`1.+`,
+  `latest.release`) resolves to the newest release: report it.
+
+Query deps.dev only for npm, PyPI, Cargo, Go and Maven (also mise `npm:`, `pipx:`, `cargo:` and
+`go:` tools that name a registry package). Never anything else or an invented `system`. Everything
+else is `NOT COVERED`; check it without deps.dev:
+
+- **apt**: the configured sources only, no downloaded `.deb` or added repository.
+- **Release binaries, downloads, mise `aqua:`/`github:`/`ubi:`/core tools**: the SHA-256 or
+  signature the publisher gives, pinned (a `mise.lock` checksum alone isn't enough).
+- **Git sources** (also mise tools from a git URL): a full commit SHA.
+- **Docker images, GitHub Actions**: a digest or full commit SHA.
+
+## Query
+
+One call for all of them. `system`: `NPM`, `PYPI`, `CARGO`, `GO` or `MAVEN`. `name` canonical
+(Maven `group:artifact`, lowercase for PyPI).
+Always pipe through the `jq` below: never print the raw JSON.
 
 ```bash
-curl -s -X POST https://api.deps.dev/v3alpha/findingsbatch \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "requests": [
-      { "versionKey": { "system": "NPM", "name": "express", "version": "4.17.1" } },
-      { "packageKey": { "system": "PYPI", "name": "requests" } }
-    ]
-  }'
+curl -s -X POST https://api.deps.dev/v3alpha/findingsbatch -H 'Content-Type: application/json' \
+  -d '{"requests": [
+        {"versionKey": {"system": "NPM", "name": "express", "version": "4.17.1"}},
+        {"versionKey": {"system": "PYPI", "name": "requests", "version": "2.32.3"}}]}' |
+jq -r '.responses[] | .request as $r | .findings
+  | (.requestedVersion // (if $r.packageKey then .defaultVersion else null end)) as $v
+  | if $v == null then "\($r | .versionKey // .packageKey | [.system, .name, .version // ""] | join(" ")): NOT FOUND"
+    else "\($v.versionKey | [.system, .name, .version] | join(" ")): "
+      + ([$v.findings[]?, .packageFindings[]?] | map(.type) | unique | join(",") | if . == "" then "no findings" else . end)
+      + (if $v.cooldownEnd then ", \((now - ($v.cooldownEnd | sub("\\.[0-9]+"; "") | fromdateiso8601) + 15*86400) / 86400 | floor) days old" else "" end)
+    end'
+# NPM express 4.17.1: no findings, 2766 days old
+# NPM request 2.88.2: DEPRECATED, 2504 days old
 ```
 
-## 2. Release age: 7 days
+## Verdict
 
-deps.dev flags versions under 15 days old with a `COOLDOWN` finding. Our limit is 7 days: older,
-ignore `COOLDOWN`; younger, `BLOCK`, say when it turns 7 days old, and scan an older version if
-there is one. Ages in days:
+- `ALLOW`: no findings. `COOLDOWN` alone is fine from 7 days old.
+- `CAUTION`: deprecation or health warnings. Report them; ask before installing.
+- `BLOCK`: a vulnerability, advisory or malware finding, or under 7 days old (say when it turns 7
+  days; offer an older version). Only with the user's approval.
+- `NOT COVERED`: `NOT FOUND`/`NOT_FOUND` after fixing the name, or not in deps.dev at all. Name the
+  check you did instead; passed, install as for `ALLOW`; no check possible, ask.
 
-```bash
-# e.g. {"name":"@types/node","version":"26.6.11","ageDays":11.3}  => past 7 days, ignore COOLDOWN
-jq -c '.responses[].findings | (.requestedVersion // .defaultVersion) as $v
-  | $v.findings[]? | select(.type == "COOLDOWN")
-  | {name: $v.versionKey.name, version: $v.versionKey.version,
-     ageDays: (((now - ((.cooldownContext.end | sub("\\.[0-9]+"; "") | fromdateiso8601) - 15*86400)) / 86400) * 10 | floor / 10)}'
-```
-
-## 3. Verdict
-
-- `ALLOW`: no findings (after step 2).
-- `CAUTION`: low or medium findings (deprecation, health warnings). Report them; ask before installing.
-- `BLOCK`: a known vulnerability or advisory, malware or high risk, or under 7 days old. Install
-  only with the user's approval.
-
-Always say that a clean scan only means no *known* issues, not that the package is safe.
+A clean scan means no *known* issues, not that the package is safe.

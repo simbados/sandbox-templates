@@ -11,7 +11,7 @@ Adds to the notes sbx loads; where they differ, this file wins.
 ## Dependencies
 
 - Python: `uv`, never `pip`.
-- Before adding, installing, downloading or locking any package or tool, or editing a manifest, run the `scan-dependencies` skill and report the result. Clean: you may install without asking, then say what and why; prefer a real tool to a workaround. Flagged: only with the user's approval.
+- Before adding, installing, downloading or locking a new or changed package or tool, run the `scan-dependencies` skill and report the result (for apt, binaries and images it says what to check instead). Clean: you may install without asking, then say what and why; prefer a real tool to a workaround. Flagged: only with the user's approval.
 - Verify each download against the publisher's signature or the SHA-256 on its release page, and pin that checksum in scripts. Nothing to verify against: ask. Never pipe a download into a shell (`curl … | sh`).
 - Install from lockfiles that pin versions and hashes (`uv sync --locked`, `npm ci`, `mise install`).
 
