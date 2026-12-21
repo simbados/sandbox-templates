@@ -281,12 +281,13 @@ It keeps a project's tasks and docs in `.brain/` at the project root:
 
 ```
 .brain/project.json          {"schema": 1, "name": "...", "summary": "..."}
-.brain/tasks.json            the tasks (not committed)
-.brain/archive/YYYY-MM.json  done tasks older than 48 hours (not committed)
-.brain/docs/index.html       the project's docs, self-contained HTML (committed)
+.brain/tasks.json            the tasks
+.brain/archive/YYYY-MM.json  done tasks older than 48 hours
+.brain/docs/index.html       the project's docs, self-contained HTML
 ```
 
-- `brain init [--name N] [--summary S]` creates it; `.brain/.gitignore` keeps tasks out of git.
+- `brain init [--name N] [--summary S]` creates it, in the main checkout also when run from a
+  worktree. Its `.gitignore` is `*`: none of `.brain/` is in git.
 - `brain add TITLE [--note N] [--needs ID...] [--doc PATH]` adds a task to inbox and prints its
   id. `by` is `agent@$SANDBOX_NAME`, or `me` outside a sandbox.
 - `brain doc ID PATH` sets or changes the docs section a task belongs to. `PATH` is relative to
@@ -295,13 +296,18 @@ It keeps a project's tasks and docs in `.brain/` at the project root:
 - `brain move ID STATE`, `start ID`, `wait ID --on X`, `done ID` move it through
   inbox, next, doing, waiting and done.
 - `brain ls [--all]` lists open tasks by state, each with its doc.
+- `brain path` prints the `.brain/` folder in use.
 - `brain check [--json] [PATH]` validates `.brain/` (exit 1 on errors) and only reads, so it
   works on a read-only mount. `--json` prints `{"ok": bool, "errors": [{"file", "task",
   "field", "message"}]}`; `task` and `field` are `null` when they don't apply.
 
 Only `brain` writes the JSON files: each write locks `.brain/.lock`, re-reads, and replaces the
-file atomically, then archives old done tasks. In a git worktree the tasks are the main
-checkout's, so a project has one task list. The `brain` skill tells agents to record their work
+file atomically, then archives old done tasks. `.brain/` stays out of git, so no branch switch or
+merge changes it: a project has one `.brain/`, in the main checkout, and its worktrees use that.
+`brain check` reports files in `.brain/` that git tracks (also on a worktree's branch) and a
+`.gitignore` that isn't exactly `*`. An older branch that still tracks `.brain/` overwrites it when
+checked out: untrack it there from a worktree first (`git rm -r --cached .brain`, commit that, then
+delete the worktree's leftover `.brain/`). The `brain` skill tells agents to record their work
 this way whenever a project has `.brain/`; agents plan their own tasks.
 
 `sbx-up kit` copies the template into a project's `.sbx-kits/` and leaves mixins the project

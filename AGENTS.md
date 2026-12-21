@@ -14,3 +14,8 @@ the agent guidance shipped inside the base image (`~/.claude/AGENTS.md` in every
 
 - `shell-base/shell-base.yaml` holds the sandbox's network allow list: hosts every project needs.
   Project-specific hosts belong in a project mixin.
+
+## Review
+
+- Cross-review (agy and codex) runs for one round per change. Fix its clear findings, run the
+  tests, then push without another round, and say in the PR that those fixes weren't re-reviewed.

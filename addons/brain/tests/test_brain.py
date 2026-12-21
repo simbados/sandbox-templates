@@ -60,7 +60,7 @@ class BrainTest(unittest.TestCase):
             page = f.read()
         self.assertIn("prefers-color-scheme: dark", page)
         with open(os.path.join(brain, ".gitignore")) as f:
-            self.assertIn("tasks.json", f.read())
+            self.assertEqual(f.read(), "*\n")
         self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
         out = self.run_brain("init", check=False)
         self.assertEqual(out.returncode, 1)
@@ -404,31 +404,6 @@ class BrainTest(unittest.TestCase):
         self.run_brain("add", "y", BRAIN_NOW="2026-12-20T10:00Z")
         self.assertIn("t-aaaa", [t["id"] for t in self.tasks()])
 
-    def test_worktree_check_uses_branch_docs(self):
-        self.git("init", "-q")
-        self.run_brain("init")
-        self.git("add", ".")
-        self.git("commit", "-qm", "brain")
-        wt = os.path.join(self.root, ".worktrees", "feat")
-        self.git("worktree", "add", "-q", "-b", "feat", wt)
-        with open(os.path.join(wt, ".brain", "docs", "index.html"), "a") as f:
-            f.write('<img src="https://example.invalid/x.png">\n')
-        out = self.run_brain("check", "--json", cwd=wt, check=False)
-        self.assertEqual(out.returncode, 1)
-        errors = json.loads(out.stdout)["errors"]
-        self.assertEqual([e["file"] for e in errors], [".brain/docs/index.html"])
-        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
-        with open(os.path.join(wt, ".brain", "project.json"), "w") as f:
-            f.write("{}")
-        files = {e["file"] for e in json.loads(self.run_brain(
-            "check", "--json", cwd=wt, check=False).stdout)["errors"]}
-        self.assertIn(".brain/project.json", files)
-        # a worktree without .brain/ is checked as it is, not against the main checkout
-        shutil.rmtree(os.path.join(wt, ".brain"))
-        self.assertEqual(self.run_brain("check", cwd=wt, check=False).returncode, 1)
-        os.symlink(os.path.join(self.root, ".brain"), os.path.join(wt, ".brain"))
-        self.assertEqual(self.run_brain("check", cwd=wt, check=False).returncode, 1)
-
     # ------------------------------------------------------------ git worktrees
 
     def git(self, *args, cwd=None):
@@ -436,28 +411,112 @@ class BrainTest(unittest.TestCase):
                         "-c", "init.defaultBranch=main", *args], cwd=cwd or self.root,
                        env=self.env, check=True, capture_output=True)
 
-    def test_worktree_shares_tasks(self):
+    def repo(self):
+        """A git repo with one commit on main and .brain/ set up (never committed)."""
         self.git("init", "-q")
-        self.run_brain("init")
+        with open(os.path.join(self.root, "README"), "w") as f:
+            f.write("x\n")
         self.git("add", ".")
-        self.git("commit", "-qm", "brain")
+        self.git("commit", "-qm", "start")
+        self.run_brain("init")
+
+    def git_out(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.root, env=self.env,
+                              capture_output=True, text=True, check=True).stdout
+
+    def test_brain_is_never_in_git(self):
+        self.repo()
+        self.run_brain("add", "x")
+        self.assertEqual(self.git_out("status", "--porcelain", "--untracked-files=all"), "")
+        self.git("add", "-A")
+        self.assertEqual(self.git_out("ls-files", ".brain"), "")
+        # a branch switch leaves it alone
+        self.git("checkout", "-qb", "feat")
+        self.git("commit", "-q", "--allow-empty", "-m", "f")
+        self.git("checkout", "-q", "main")
+        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
+
+    def test_worktree_uses_main_brain(self):
+        self.repo()
         wt = os.path.join(self.root, ".worktrees", "feat")
         self.git("worktree", "add", "-q", "-b", "feat", wt)
-        self.assertTrue(os.path.isfile(os.path.join(wt, ".brain", "project.json")))
-        self.assertFalse(os.path.exists(os.path.join(wt, ".brain", "tasks.json")))
+        self.assertFalse(os.path.exists(os.path.join(wt, ".brain")))
         self.run_brain("add", "from main")
         self.run_brain("add", "from worktree", cwd=wt)
         self.assertEqual([t["title"] for t in self.tasks()], ["from main", "from worktree"])
-        out = self.run_brain("init", cwd=wt, check=False)
-        self.assertEqual(out.returncode, 1)
-        self.assertIn("main checkout", out.stderr)
-        # main checkout gone: refuse, never start a second list in the worktree
+        self.assertEqual(self.run_brain("path", cwd=wt).stdout.strip(),
+                         os.path.join(self.root, ".brain"))
+        # docs are the main checkout's too: check from the worktree sees main's docs
+        with open(os.path.join(self.root, ".brain", "docs", "index.html"), "a") as f:
+            f.write('<img src="https://example.invalid/x.png">\n')
+        out = self.run_brain("check", "--json", cwd=wt, check=False)
+        self.assertEqual([e["file"] for e in json.loads(out.stdout)["errors"]],
+                         [".brain/docs/index.html"])
+        self.assertIn("exists", self.run_brain("init", cwd=wt, check=False).stderr)
+        # main checkout gone: refuse, never start a second .brain/ in the worktree
         moved = os.path.join(self.tmp, "elsewhere")
         os.rename(self.root, moved)
         out = self.run_brain("add", "lost", cwd=os.path.join(moved, ".worktrees", "feat"),
                              check=False)
         self.assertEqual(out.returncode, 1)
         self.assertIn("main checkout", out.stderr)
+
+    def test_init_from_worktree_goes_to_main(self):
+        self.git("init", "-q")
+        with open(os.path.join(self.root, "README"), "w") as f:
+            f.write("x\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "start")
+        wt = os.path.join(self.root, ".worktrees", "feat")
+        self.git("worktree", "add", "-q", "-b", "feat", wt)
+        self.run_brain("init", cwd=wt)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, ".brain", "project.json")))
+        self.assertFalse(os.path.exists(os.path.join(wt, ".brain")))
+        with open(os.path.join(self.root, ".brain", "project.json")) as f:
+            self.assertEqual(json.load(f)["name"], "shop")
+
+    def test_check_tracked_and_old_gitignore(self):
+        self.repo()
+        # an older .brain/: tasks-only .gitignore, project.json and docs committed
+        with open(os.path.join(self.root, ".brain", ".gitignore"), "w") as f:
+            f.write("tasks.json\narchive/\n.lock\n.tmp-*\n")
+        self.git("add", ".brain")
+        self.git("commit", "-qm", "old brain")
+        rc, out = self.check_json()
+        self.assertEqual(rc, 1)
+        got = {(e["file"], e["message"].split(";")[0]) for e in out["errors"]}
+        self.assertEqual(got, {
+            (".brain/.gitignore", 'must contain just "*", so git ignores all of .brain/'),
+            (".brain", "git tracks 3 file(s) in .brain/")})
+        # the fix the message names
+        with open(os.path.join(self.root, ".brain", ".gitignore"), "w") as f:
+            f.write("*\n")
+        self.git("rm", "-rq", "--cached", ".brain")
+        self.git("commit", "-qm", "untrack .brain")
+        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))
+        for bad in (" *\n", "* \n", "*\ntasks.json\n", "*\u2028"):
+            with open(os.path.join(self.root, ".brain", ".gitignore"), "w") as f:
+                f.write(bad)
+            self.assertEqual(self.check_json()[0], 1, repr(bad))
+
+    def test_check_tracked_on_worktree_branch(self):
+        self.repo()
+        wt = os.path.join(self.root, ".worktrees", "old")
+        self.git("worktree", "add", "-q", "-b", "old", wt)
+        os.makedirs(os.path.join(wt, ".brain", "docs"))
+        with open(os.path.join(wt, ".brain", "docs", "index.html"), "w") as f:
+            f.write("<p>old</p>")
+        self.git("add", "-f", ".brain", cwd=wt)
+        self.git("commit", "-qm", "old brain", cwd=wt)
+        self.assertEqual(self.check_json(), (0, {"ok": True, "errors": []}))  # main is clean
+        out = self.run_brain("check", "--json", cwd=wt, check=False)
+        self.assertEqual(sorted(e["message"].split(";")[0] for e in json.loads(out.stdout)["errors"]),
+                         sorted([f"git tracks 1 file(s) in .brain/ on the branch of {wt}",
+                                 f"{wt}/.brain is an old copy"]))
+        self.git("rm", "-rq", "--cached", ".brain", cwd=wt)
+        self.git("commit", "-qm", "untrack", cwd=wt)
+        shutil.rmtree(os.path.join(wt, ".brain"))
+        self.assertEqual(self.run_brain("check", "--json", cwd=wt).returncode, 0)
 
 
 if __name__ == "__main__":
