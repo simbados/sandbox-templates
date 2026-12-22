@@ -732,11 +732,14 @@ HISTORY_PATHS=(.claude/projects .claude/history.jsonl .claude/file-history .clau
   .gemini/antigravity-cli/conversation_summaries.db)
 
 # Turns `sbx port ls --json` into publish specs, one per line ([HOST_IP:]HOST_PORT:SANDBOX_PORT/PROTO).
-# The docs don't show the JSON, so this takes an array (or {ports: [...]}) of either strings like
-# sbx ls shows them or objects with the usual field names. Fails unless every entry is usable, so
-# no port is dropped without a word.
+# sbx 0.5x prints an array of {host_ip, host_port, sandbox_port, protocol}; other likely shapes
+# ({ports: [...]}, strings like sbx ls shows, camelCase fields) are taken too. A port whose host
+# port sbx picks when it binds has none while inactive (null, "" or 0): it is published again the
+# same way, as SANDBOX_PORT/PROTO. Fails unless every entry is usable, so no port is dropped
+# without a word.
 #   [{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]
 #     =>  127.0.0.1:8080:3000/tcp4
+#   [{"host_ip":null,"host_port":null,"sandbox_port":5173,"protocol":"tcp4"}]  =>  5173/tcp4
 #   ["127.0.0.1:8080->3000/tcp4"]  =>  127.0.0.1:8080:3000/tcp4
 port_specs() {
   local raw entries specs
@@ -744,7 +747,7 @@ port_specs() {
   entries="$(jq '(if type == "object" then (.ports // .Ports // []) else . end)
     | if type == "array" then length else error("not a list") end' <<<"$raw")" || return 1
   specs="$(jq -r '
-    def first_of(f): [f | select(. != null and . != "")] | first // null;
+    def first_of(f): [f | select(. != null and . != "" and . != 0 and . != "0")] | first // null;
     (if type == "object" then (.ports // .Ports // []) else . end) | .[]
     | if type == "string" then
         capture("^(?:(?<ip>.*):)?(?<hp>[0-9]+)->(?<sp>[0-9]+)(?:/(?<pr>[a-z0-9]+))?")
@@ -755,11 +758,13 @@ port_specs() {
          sp: first_of(.sandbox_port, .sandboxPort, .container_port, .containerPort, .port),
          pr: first_of(.protocol, .proto)}
       end
-    | select(.hp != null and .sp != null)
+    | select(.sp != null)
     | (.ip // "" | tostring | ltrimstr("[") | rtrimstr("]")) as $ip
-    | (if $ip == "" then "" elif ($ip | contains(":")) then "[\($ip)]:" else "\($ip):" end)
-      + "\(.hp):\(.sp)/\(.pr // "tcp4")"
-  ' <<<"$raw" | grep -E '^(\[[0-9a-fA-F:.]+\]:|[0-9.]+:)?[0-9]+:[0-9]+/[a-z0-9]+$')" || return 1
+    | if .hp == null then "\(.sp)/\(.pr // "tcp4")"
+      else (if $ip == "" then "" elif ($ip | contains(":")) then "[\($ip)]:" else "\($ip):" end)
+        + "\(.hp):\(.sp)/\(.pr // "tcp4")"
+      end
+  ' <<<"$raw" | grep -E '^((\[[0-9a-fA-F:.]+\]:|[0-9.]+:)?[0-9]+:)?[0-9]+/[a-z0-9]+$')" || return 1
   [ "$entries" -gt 0 ] && [ "$(wc -l <<<"$specs" | tr -d ' ')" = "$entries" ] || return 1
   printf '%s\n' "$specs"
 }

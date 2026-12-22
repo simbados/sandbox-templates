@@ -270,6 +270,10 @@ test "$(port_specs <<<'{"ports":[{"hostPort":"9000","containerPort":"80"}]}')" =
 test "$(port_specs <<<'["127.0.0.1:8080->3000/tcp4","[::1]:5173->5173/tcp6"]')" = $'127.0.0.1:8080:3000/tcp4\n[::1]:5173:5173/tcp6'
 ! port_specs <<<'[{"host_port":"8080; rm -rf /","sandbox_port":1}]' >/dev/null
 ! port_specs <<<'[]' >/dev/null
+# sbx's real output (sbx port ls --json), and an inactive port whose host port sbx picks.
+test "$(port_specs <<<'[{"host_ip": "127.0.0.1", "host_port": 8000, "sandbox_port": 8000, "protocol": "tcp4"}]')" = 127.0.0.1:8000:8000/tcp4
+test "$(port_specs <<<'[{"host_ip":null,"host_port":null,"sandbox_port":5173,"protocol":"tcp4"},{"host_ip":"","host_port":0,"sandbox_port":9000,"protocol":"udp"}]')" = $'5173/tcp4\n9000/udp'
+! port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8000,"protocol":"tcp4"}]' >/dev/null  # no sandbox port
 ! port_specs <<<'[{"host_port":8080,"sandbox_port":3000},{"what":1}]' >/dev/null  # one unreadable: all kept
 # The sbx calls, one line each (the sh -c scripts span several lines).
 calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | cut -d' ' -f1-4; }
