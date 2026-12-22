@@ -15,6 +15,12 @@ the agent guidance shipped inside the base image (`~/.claude/AGENTS.md` in every
 - `shell-base/shell-base.yaml` holds the sandbox's network allow list: hosts every project needs.
   Project-specific hosts belong in a project mixin.
 
+## sbx
+
+- Before relying on how an `sbx` command behaves (flags, output, JSON fields), read its page in
+  `docs/sbx-cli/` (`sbx_port_ls.md`; `INDEX.md` lists all). Missing or older than the host's sbx:
+  run `scripts/fetch-sbx-docs.sh` first. sbx itself doesn't run inside a sandbox (no KVM).
+
 ## Review
 
 - Cross-review (agy and codex) runs for one round per change. Fix its clear findings, run the

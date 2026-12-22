@@ -382,6 +382,13 @@ Common flags (`--help` lists all of them):
 - `--skip-apt` / `--skip-apt-https`: skip all `apt` changes, or keep `Acquire::Retries "0"` without rewriting `http://` sources (useful on mirrors without HTTPS).
 - `--min-age-days N`: override the 7-day minimum release age.
 
+## sbx CLI reference
+
+`scripts/fetch-sbx-docs.sh` downloads Docker's sbx CLI reference (every `sbx` command and flag,
+as Markdown) into `docs/sbx-cli/`, which git ignores. Start at `docs/sbx-cli/INDEX.md`; pages are
+named after the command (`sbx_port_ls.md`). Run the script again after an sbx update: the docs follow
+the latest release, so compare with `sbx version`. Only docs.docker.com is contacted.
+
 ## Changing the base
 
 Edit `shell-base/shell-base.dockerfile`, `shell-base/shell-base.yaml`, `shell-base/mise.toml`,
