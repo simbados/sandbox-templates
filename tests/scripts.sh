@@ -268,13 +268,25 @@ source <(sed -n '/^port_specs() {/,/^}/p' bin/sbx-up)
 test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]')" = 127.0.0.1:8080:3000/tcp4
 test "$(port_specs <<<'{"ports":[{"hostPort":"9000","containerPort":"80"}]}')" = 9000:80/tcp4
 test "$(port_specs <<<'["127.0.0.1:8080->3000/tcp4","[::1]:5173->5173/tcp6"]')" = $'127.0.0.1:8080:3000/tcp4\n[::1]:5173:5173/tcp6'
-! port_specs <<<'[{"host_port":"8080; rm -rf /","sandbox_port":1}]' >/dev/null
-! port_specs <<<'[]' >/dev/null
-# sbx's real output (sbx port ls --json), and an inactive port whose host port sbx picks.
+# One line per entry; "-" for one that can't be published again as it was.
+test "$(port_specs <<<'[{"host_port":"8080; rm -rf /","sandbox_port":1}]')" = -
+test -z "$(port_specs <<<'[]')"
+! port_specs <<<'{"weird":true}' >/dev/null && ! port_specs <<<'"x"' >/dev/null
+# sbx's real output (sbx port ls --json), and inactive ports whose host port sbx picks.
 test "$(port_specs <<<'[{"host_ip": "127.0.0.1", "host_port": 8000, "sandbox_port": 8000, "protocol": "tcp4"}]')" = 127.0.0.1:8000:8000/tcp4
 test "$(port_specs <<<'[{"host_ip":null,"host_port":null,"sandbox_port":5173,"protocol":"tcp4"},{"host_ip":"","host_port":0,"sandbox_port":9000,"protocol":"udp"}]')" = $'5173/tcp4\n9000/udp'
-! port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8000,"protocol":"tcp4"}]' >/dev/null  # no sandbox port
-! port_specs <<<'[{"host_port":8080,"sandbox_port":3000},{"what":1}]' >/dev/null  # one unreadable: all kept
+# Loopback stays loopback: the family is kept through the protocol (no address = loopback).
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8000}]')" = 8000/tcp4
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8000,"protocol":"tcp"}]')" = 8000/tcp4
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":53,"protocol":"udp"}]')" = 53/udp4
+test "$(port_specs <<<'[{"host_ip":"::1","host_port":null,"sandbox_port":8000}]')" = 8000/tcp6
+test "$(port_specs <<<'[{"host_ip":"[::1]","host_port":null,"sandbox_port":8000,"protocol":"tcp"}]')" = 8000/tcp6
+# Any other address without a host port can't be written as a spec: never widened to loopback-any.
+test "$(port_specs <<<'[{"host_ip":"0.0.0.0","host_port":null,"sandbox_port":8000,"protocol":"tcp4"}]')" = -
+test "$(port_specs <<<'[{"host_ip":"192.168.1.5","host_port":null,"sandbox_port":8000}]')" = -
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8000,"protocol":"tcp6"}]')" = -
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8000,"protocol":"tcp4"}]')" = -  # no sandbox port
+test "$(port_specs <<<'[{"host_port":8080,"sandbox_port":3000},{"what":1}]')" = $'8080:3000/tcp4\n-'
 # The sbx calls, one line each (the sh -c scripts span several lines).
 calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | cut -d' ' -f1-4; }
 mkdir -p "$tmp/keep"
@@ -381,9 +393,42 @@ rm -rf "$rdir" "$rdir".*
 export EXISTING="keep-claude=$keep"
 : > "$tmp/calls"
 PORTS_JSON='{"weird":true}' bin/sbx-up -y -b claude "$keep" 2>"$tmp/error"
-grep -q 'cannot read all of sbx port ls' "$tmp/error"
+grep -q 'cannot read sbx port ls --json' "$tmp/error"
 test -s "$XDG_STATE_HOME/sbx-up/restore/keep-claude/ports.unread"
 grep -q '^create --name keep-claude ' "$tmp/calls"
+# A list with one port that can't come back: the others are saved, that one is reported and kept.
+rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+: > "$tmp/calls"
+PORTS_JSON='[{"host_ip":"127.0.0.1","host_port":8000,"sandbox_port":8000,"protocol":"tcp4"},{"host_ip":"0.0.0.0","host_port":null,"sandbox_port":9000,"protocol":"tcp4"}]' \
+  bin/sbx-up -y -b claude "$keep" 2>"$tmp/error"
+grep -q "1 published port(s) can't be published again" "$tmp/error"
+grep -q '^port publish keep-claude 127.0.0.1:8000:8000/tcp4$' "$tmp/calls"
+grep -q '0.0.0.0' "$XDG_STATE_HOME/sbx-up/restore/keep-claude/ports.unread"
+rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+# A save step that fails (here the final rename) stops before the removal; -F goes on.
+real_mv=$(command -v mv)
+cat > "$tmp/bin/mv" <<STUB
+#!/usr/bin/env bash
+[[ -n \${FAIL_MV:-} && "\${@: -1}" == */"\$FAIL_MV" ]] && exit 1
+exec "$real_mv" "\$@"
+STUB
+chmod +x "$tmp/bin/mv"
+: > "$tmp/calls"
+if FAIL_MV=history HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"; then echo "rebuilt after a failed rename" >&2; exit 1; fi
+grep -q 'cannot keep the saved conversations' "$tmp/error"
+if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed after a failed rename" >&2; exit 1; fi
+# Moving an earlier leftover aside fails the same way.
+mkdir -p "$XDG_STATE_HOME/sbx-up/restore/keep-claude"; echo aGk= > "$XDG_STATE_HOME/sbx-up/restore/keep-claude/history"
+: > "$tmp/calls"
+cat > "$tmp/bin/mv" <<STUB
+#!/usr/bin/env bash
+[[ -n \${FAIL_MV:-} && "\${@: -1}" == *"\$FAIL_MV"* ]] && exit 1
+exec "$real_mv" "\$@"
+STUB
+if FAIL_MV=keep-claude. HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"; then echo "rebuilt after a failed set-aside" >&2; exit 1; fi
+grep -q 'cannot move .* aside' "$tmp/error"
+if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed after a failed set-aside" >&2; exit 1; fi
+rm -f "$tmp/bin/mv"; rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
 # A fresh sealed start saves nothing, and moves what a kept one left pending aside.
 sdir="$XDG_STATE_HOME/sbx-up/restore/sealed-claude"
 mkdir -p "$sdir"; echo aGk= > "$sdir/history"; echo "$XDG_CACHE_HOME/sbx-up/sealed-claude" > "$sdir/project"

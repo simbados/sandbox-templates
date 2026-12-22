@@ -731,42 +731,52 @@ HISTORY_PATHS=(.claude/projects .claude/history.jsonl .claude/file-history .clau
   .gemini/antigravity-cli/conversations .gemini/antigravity-cli/brain
   .gemini/antigravity-cli/conversation_summaries.db)
 
-# Turns `sbx port ls --json` into publish specs, one per line ([HOST_IP:]HOST_PORT:SANDBOX_PORT/PROTO).
-# sbx 0.5x prints an array of {host_ip, host_port, sandbox_port, protocol}; other likely shapes
-# ({ports: [...]}, strings like sbx ls shows, camelCase fields) are taken too. A port whose host
-# port sbx picks when it binds has none while inactive (null, "" or 0): it is published again the
-# same way, as SANDBOX_PORT/PROTO. Fails unless every entry is usable, so no port is dropped
-# without a word.
+# Turns `sbx port ls --json` into publish specs ([[HOST_IP:]HOST_PORT:]SANDBOX_PORT/PROTO), one line
+# per entry, in order; "-" for an entry that can't be published again exactly as it was. Fails
+# only when the input isn't a list. sbx prints an array of {host_ip, host_port, sandbox_port,
+# protocol}; other likely shapes ({ports: [...]}, strings like sbx ls shows, camelCase fields) are
+# taken too. A port whose host port sbx picks at bind time has none while inactive (null, "" or 0).
+# A spec can't name an address without a host port, and one without an address binds loopback
+# (sbx port publish --help): so a loopback one comes back as SANDBOX_PORT/tcp4 (127.0.0.1) or
+# /tcp6 (::1), and any other address is "-", never widened.
 #   [{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]
 #     =>  127.0.0.1:8080:3000/tcp4
-#   [{"host_ip":null,"host_port":null,"sandbox_port":5173,"protocol":"tcp4"}]  =>  5173/tcp4
-#   ["127.0.0.1:8080->3000/tcp4"]  =>  127.0.0.1:8080:3000/tcp4
+#   [{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":5173,"protocol":"tcp"}]  =>  5173/tcp4
+#   [{"host_ip":"0.0.0.0","host_port":null,"sandbox_port":5173,"protocol":"tcp"}]    =>  -
 port_specs() {
-  local raw entries specs
-  raw="$(cat)"
-  entries="$(jq '(if type == "object" then (.ports // .Ports // []) else . end)
-    | if type == "array" then length else error("not a list") end' <<<"$raw")" || return 1
-  specs="$(jq -r '
+  local line
+  jq -r '
     def first_of(f): [f | select(. != null and . != "" and . != 0 and . != "0")] | first // null;
-    (if type == "object" then (.ports // .Ports // []) else . end) | .[]
+    (if type == "object" then (.ports // .Ports // error("no ports list")) else . end)
+    | if type == "array" then .[] else error("not a list") end
     | if type == "string" then
-        capture("^(?:(?<ip>.*):)?(?<hp>[0-9]+)->(?<sp>[0-9]+)(?:/(?<pr>[a-z0-9]+))?")
+        (capture("^(?:(?<ip>.*):)?(?<hp>[0-9]+)->(?<sp>[0-9]+)(?:/(?<pr>[a-z0-9]+))?") // {})
         | {ip: .ip, hp: .hp, sp: .sp, pr: .pr}
-      else
+      elif type == "object" then
         {ip: first_of(.host_ip, .hostIP, .hostIp, .host_address, .hostAddress),
          hp: first_of(.host_port, .hostPort),
          sp: first_of(.sandbox_port, .sandboxPort, .container_port, .containerPort, .port),
          pr: first_of(.protocol, .proto)}
-      end
-    | select(.sp != null)
+      else {} end
     | (.ip // "" | tostring | ltrimstr("[") | rtrimstr("]")) as $ip
-    | if .hp == null then "\(.sp)/\(.pr // "tcp4")"
-      else (if $ip == "" then "" elif ($ip | contains(":")) then "[\($ip)]:" else "\($ip):" end)
-        + "\(.hp):\(.sp)/\(.pr // "tcp4")"
-      end
-  ' <<<"$raw" | grep -E '^((\[[0-9a-fA-F:.]+\]:|[0-9.]+:)?[0-9]+:)?[0-9]+/[a-z0-9]+$')" || return 1
-  [ "$entries" -gt 0 ] && [ "$(wc -l <<<"$specs" | tr -d ' ')" = "$entries" ] || return 1
-  printf '%s\n' "$specs"
+    | (.pr // (if ($ip | contains(":")) then "tcp6" else "tcp4" end) | tostring) as $pr
+    | if .sp == null then "-"
+      elif .hp != null then
+        (if $ip == "" then "" elif ($ip | contains(":")) then "[\($ip)]:" else "\($ip):" end)
+        + "\(.hp):\(.sp)/\($pr)"
+      elif $ip == "" then "\(.sp)/\($pr)"
+      elif $ip == "127.0.0.1" and ($pr | test("^(tcp|udp)4?$")) then "\(.sp)/\($pr | rtrimstr("4"))4"
+      elif $ip == "::1" and ($pr | test("^(tcp|udp)6?$")) then "\(.sp)/\($pr | rtrimstr("6"))6"
+      else "-" end
+  ' | while IFS= read -r line; do
+    # Only what sbx takes as a spec (and nothing a shell or sbx could read otherwise).
+    if [[ $line =~ ^((\[[0-9a-fA-F:.]+\]:|[0-9.]+:)?[0-9]+:)?[0-9]+/[a-z0-9]+$ ]]; then
+      printf '%s\n' "$line"
+    else
+      printf -- '-\n'
+    fi
+  done
+  [ "${PIPESTATUS[0]}" -eq 0 ]
 }
 
 # Moves what an earlier rebuild saved for a sandbox and never restored out of the way, so nothing
@@ -777,7 +787,7 @@ set_aside() {
   dir="$(restore_dir "$1")"
   [ -e "$dir/ports" ] || [ -e "$dir/history" ] || return 0
   aside="$dir.$(date +%Y%m%d-%H%M%S)"
-  run mv "$dir" "$aside"
+  run mv "$dir" "$aside" || { echo "sbx-up: $1: cannot move $dir aside" >&2; return 1; }
   echo "sbx-up: $1: an earlier rebuild's ports or conversations were never restored; moved to $aside" >&2
 }
 
@@ -809,25 +819,41 @@ history_ok() {
 #         ~/.local/state/sbx-up/restore/shop-all/history    (base64 of a .tgz)
 #         ~/.local/state/sbx-up/restore/shop-all/project    /Users/me/projects/shop
 save_sandbox() {
-  local name="$1" project="$2" dir raw specs rc=0
+  local name="$1" project="$2" dir raw lines specs rc=0
   dir="$(restore_dir "$name")"
+  # Every step checks its own result: the caller runs `save_sandbox ... || exit 1`, and bash
+  # ignores set -e inside a function called that way.
   if [ -n "$DRY_RUN" ]; then
     run sbx port ls "$name" --json
     run sbx exec --no-progress -u 1000 "$name" sh -c "(save ${HISTORY_PATHS[*]} as base64)"
     return 0
   fi
-  set_aside "$name"
+  set_aside "$name" || return 1
   # Subshell: umask 077 (only the user reads the conversations) stays inside.
-  ( umask 077; mkdir -p "$dir"; chmod 700 "$dir"; printf '%s\n' "$project" >"$dir/project" )
+  if ! ( umask 077 && mkdir -p "$dir" && chmod 700 "$dir" && printf '%s\n' "$project" >"$dir/project" ); then
+    echo "sbx-up: $name: cannot prepare $dir to save its conversations, so it stays as it is" >&2
+    return 1
+  fi
+  # Ports can be published again by hand, so a problem here is reported and the rebuild goes on.
   if raw="$(sbx port ls "$name" --json 2>/dev/null)"; then
-    if specs="$(port_specs <<<"$raw" 2>/dev/null)"; then
-      printf '%s\n' "$specs" >"$dir/ports"
-      echo "sbx-up: $name: saved published ports $(tr '\n' ' ' <"$dir/ports")" >&2
-    # No ports: null, [] or {"ports": []}. Anything else it couldn't read whole is kept for the user.
+    if lines="$(port_specs <<<"$raw" 2>/dev/null)"; then
+      specs="$(grep -vx -- - <<<"$lines" || true)"
+      if [ -n "$specs" ]; then
+        if printf '%s\n' "$specs" >"$dir/ports"; then
+          echo "sbx-up: $name: saved published ports $(tr '\n' ' ' <<<"$specs")" >&2
+        else
+          echo "sbx-up: $name: cannot save its published ports, publish them again by hand" >&2
+        fi
+      fi
+      if grep -qx -- - <<<"$lines"; then
+        printf '%s\n' "$raw" >"$dir/ports.unread" || true
+        echo "sbx-up: $name: $(grep -cx -- - <<<"$lines") published port(s) can't be published again as they were (an address with a host port sbx picks, or an unknown entry); publish them by hand, see $dir/ports.unread" >&2
+      fi
+    # Not a list: unless it is an empty answer, it is kept for the user.
     elif ! jq -e '. == null or . == [] or (type == "object" and ((.ports // .Ports) == []))' \
          <<<"$raw" >/dev/null 2>&1; then
-      printf '%s\n' "$raw" >"$dir/ports.unread"
-      echo "sbx-up: $name: cannot read all of sbx port ls --json, publish its ports again by hand (saved in $dir/ports.unread)" >&2
+      printf '%s\n' "$raw" >"$dir/ports.unread" || true
+      echo "sbx-up: $name: cannot read sbx port ls --json, publish its ports again by hand (saved in $dir/ports.unread)" >&2
     fi
   else
     echo "sbx-up: $name: sbx port ls failed, publish its ports again by hand" >&2
@@ -846,7 +872,10 @@ save_sandbox() {
   ' sh "${HISTORY_PATHS[@]}" >"$dir/history.new" 2>/dev/null ) || rc=$?
   if [ "$rc" = 0 ] && ! history_ok "$dir/history.new"; then rc=1; fi
   case "$rc" in
-    0) mv -f "$dir/history.new" "$dir/history"
+    0) if ! mv -f "$dir/history.new" "$dir/history"; then
+         echo "sbx-up: $name: cannot keep the saved conversations ($dir/history.new), so it stays as it is" >&2
+         return 1
+       fi
        echo "sbx-up: $name: saved the agents' conversations" >&2 ;;
     3) rm -f "$dir/history.new" ;;
     *) rm -f "$dir/history.new"
