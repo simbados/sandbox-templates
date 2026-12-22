@@ -28,7 +28,19 @@ if [[ $1 == ls ]]; then
   else
     echo '[]'
   fi
-else echo "$*" >> "$HOME/calls"; fi
+else
+  echo "$*" >> "$HOME/calls"
+  # PORTS_JSON: what port ls prints. HISTORY: what exec prints when saving (base64); FAIL_EXEC: exec
+  # fails. A restoring exec (-i) records its stdin.
+  case "$1 $2" in
+    "port ls") echo "${PORTS_JSON:-[]}" ;;
+    "exec "*)
+      [[ -z ${FAIL_EXEC:-} ]] || exit 1
+      if [[ " $* " == *" -i "* ]]; then cat > "$HOME/restored"
+      elif [[ -n ${HISTORY:-} ]]; then echo "$HISTORY"
+      else exit 3; fi ;;
+  esac
+fi
 STUB
 cat > "$tmp/bin/chflags" <<'STUB'
 #!/usr/bin/env bash
@@ -242,6 +254,96 @@ test "$(recorded_mounts hub-shell)" = "-m $p/notes:ro -m $p/lib:rw "
 eval "set -- $(recorded_mounts hub-shell)"
 test "$#" = 4 && test "$2" = "$p/notes:ro" && test "$4" = "$p/lib:rw"
 test -z "$(recorded_mounts none-shell)"
+# A rebuild saves the old sandbox's ports and conversations and gives them to the new one.
+source <(sed -n '/^port_specs() {/,/^}/p' bin/sbx-up)
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]')" = 127.0.0.1:8080:3000/tcp4
+test "$(port_specs <<<'{"ports":[{"hostPort":"9000","containerPort":"80"}]}')" = 9000:80/tcp4
+test "$(port_specs <<<'["127.0.0.1:8080->3000/tcp4","[::1]:5173->5173/tcp6"]')" = $'127.0.0.1:8080:3000/tcp4\n[::1]:5173:5173/tcp6'
+! port_specs <<<'[{"host_port":"8080; rm -rf /","sandbox_port":1}]' >/dev/null
+! port_specs <<<'[]' >/dev/null
+! port_specs <<<'[{"host_port":8080,"sandbox_port":3000},{"what":1}]' >/dev/null  # one unreadable: all kept
+# The sbx calls, one line each (the sh -c scripts span several lines).
+calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | cut -d' ' -f1-4; }
+mkdir -p "$tmp/keep"
+keep=$(cd -P "$tmp/keep" && pwd)
+export EXISTING="keep-claude=$keep"
+: > "$tmp/calls"; rm -f "$tmp/restored"
+PORTS_JSON='[{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]' HISTORY=aGlzdG9yeQ== \
+  bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"
+test "$(calls)" = "port ls keep-claude --json
+exec --no-progress -u 1000
+rm -f keep-claude
+create --name keep-claude --kit
+exec --no-progress -i -u
+port publish keep-claude 127.0.0.1:8080:3000/tcp4
+run --name keep-claude --"
+grep -qx 'run --name keep-claude -- -lc claude --permission-mode auto' "$tmp/calls"
+test "$(cat "$tmp/restored")" = aGlzdG9yeQ==
+test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+grep -q 'saved published ports 127.0.0.1:8080:3000/tcp4' "$tmp/error"
+# The history paths go to the sandbox as arguments; logins never.
+grep -q '.claude/projects .claude/history.jsonl' "$tmp/calls"
+if grep -qE 'credentials|auth.json' "$tmp/calls"; then echo "login files copied" >&2; exit 1; fi
+# -b stops after the restore; nothing saved means no exec -i and no publish.
+: > "$tmp/calls"
+bin/sbx-up -y -b claude "$keep" 2>/dev/null
+calls | tail -n 1 | grep -q '^create --name keep-claude '
+if grep -qE '^(run|port publish)|^exec .* -i ' "$tmp/calls"; then echo "-b attached or restored" >&2; exit 1; fi
+# Saved conversations are for the user's eyes only.
+rdir="$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+: > "$tmp/calls"
+HISTORY=aGk= bin/sbx-up -y -b claude "$keep" 2>/dev/null  # all restored: the folder goes
+test ! -e "$rdir"
+# A failed restore keeps the saved file, and the next start of a new sandbox picks it up.
+unset EXISTING
+HISTORY=aGk= bash -c 'source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p; /^run() {/,/^}/p" bin/sbx-up); DRY_RUN=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
+test "$(stat -c %a "$rdir" 2>/dev/null || stat -f %Lp "$rdir")" = 700
+test "$(stat -c %a "$rdir/history" 2>/dev/null || stat -f %Lp "$rdir/history")" = 600
+test "$(cat "$rdir/project")" = "$keep"
+: > "$tmp/calls"
+FAIL_EXEC=1 bin/sbx-up -y claude "$keep" 2>"$tmp/error"
+grep -q 'cannot restore' "$tmp/error"
+test -s "$rdir/history"
+grep -q '^create --name keep-claude ' "$tmp/calls"
+grep -q '^run --name keep-claude ' "$tmp/calls"
+# Another project with the same folder name doesn't get them.
+mkdir -p "$tmp/other/keep"
+other=$(cd -P "$tmp/other/keep" && pwd)
+: > "$tmp/calls"
+bin/sbx-up -y claude "$other" 2>"$tmp/error"
+grep -q "belong to $keep, not $other; left alone" "$tmp/error"
+if grep -q '^exec .* -i ' "$tmp/calls"; then echo "restored into another project" >&2; exit 1; fi
+test -s "$rdir/history"
+# The next rebuild moves the pending ones aside instead of overwriting them.
+export EXISTING="keep-claude=$keep"
+HISTORY=bmV3 bin/sbx-up -y -b claude "$keep" 2>"$tmp/error"
+grep -q 'never restored; moved to' "$tmp/error"
+ls -d "$rdir".* >/dev/null
+rm -rf "$rdir" "$rdir".*
+# Unreadable port ls output is kept for the user, the rebuild goes on.
+export EXISTING="keep-claude=$keep"
+: > "$tmp/calls"
+PORTS_JSON='{"weird":true}' bin/sbx-up -y -b claude "$keep" 2>"$tmp/error"
+grep -q 'cannot read all of sbx port ls' "$tmp/error"
+test -s "$XDG_STATE_HOME/sbx-up/restore/keep-claude/ports.unread"
+grep -q '^create --name keep-claude ' "$tmp/calls"
+# A fresh sealed start saves nothing.
+export EXISTING="sealed-claude=$XDG_CACHE_HOME/sbx-up/sealed-claude"
+: > "$tmp/calls"
+bin/sbx-up -y sealed claude 2>/dev/null
+if grep -qE '^(port|exec)' "$tmp/calls"; then echo "sealed saved state" >&2; exit 1; fi
+unset EXISTING
+# -C starts the agent's resume: line (shell has none); all_agent knows it on the next rebuild.
+: > "$tmp/calls"
+bin/sbx-up -y -C claude "$tmp/fresh"
+grep -q -- '-- -lc claude --continue --permission-mode auto || claude --permission-mode auto$' "$tmp/calls"
+: > "$tmp/calls"
+bin/sbx-up -y -C shell "$tmp/fresh"
+grep -q -- ' -- -l$' "$tmp/calls"
+REPO=$root
+source <(sed -n '/^agent_launch() {/,/^}/p; /^agent_resume() {/,/^}/p; /^agent_names() {/,/^}/p; /^flavor_agents() {/,/^}/p; /^is_flavor() {/,/^}/p; /^all_agent() {/,/^}/p' bin/sbx-up)
+test "$(all_agent all 'sbx run --name shop-all -- -lc claude --continue --permission-mode auto || claude --permission-mode auto')" = ' claude'
+test "$(all_agent all 'sbx run --name shop-all -- -lc codex')" = ' codex'
 # The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
 printf 'n\n' | python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
   bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" > "$tmp/prompt" 2>&1 || true

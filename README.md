@@ -94,6 +94,7 @@ sbx-up claude,antigravity  # like all, with only these agents (<project>-antigra
 sbx-up -r claude      # rebuild: remove the sandbox and create it from the current kits
 sbx-up -y claude      # start without the confirmation prompt
 sbx-up -n claude      # print the sbx commands instead of running them
+sbx-up -C claude      # continue Claude Code's last conversation (claude --continue)
 sbx-up -m ~/projects claude ~/docs/hub  # also mount ~/projects, read-only; see below
 sbx-up shell ~/projects/x -- -lc 'make test'   # other directory, own launch arguments
 sbx-up sealed claude  # throwaway sandbox, see below
@@ -165,9 +166,18 @@ sandbox, if any, is left behind (`sbx rm` it).
 once, then stops each `sbx` and builds every sandbox once (`sbx-up -b`, which runs `sbx create`):
 the first alone, so the shared shell-base layers are built once, the rest in parallel. Then it
 types `sbx-up -y <flavor> <project>` into the shell left in each tab or pane, which reattaches to
-the rebuilt sandbox (`all claude` for a tab started with `sbx-up all claude`); tabs whose build failed stay at the prompt. Running sessions end. Sealed
+the rebuilt sandbox (`all claude` for a tab started with `sbx-up all claude`); tabs whose build failed stay at the prompt. Running sessions end, but an agent tab gets `-C` and continues its last conversation. Sealed
 sandboxes kept with `-k` are rebuilt too (keeping their workspace); sealed ones without `-k` are
 skipped, since they start fresh anyway.
+
+**What a rebuild keeps.** Any rebuild (`-r`, and so `rebuild-open`) saves the old sandbox's
+published ports and the agents' conversations (`~/.claude/projects`, `~/.codex/sessions` and the
+like, never logins or settings) under `~/.local/state/sbx-up/`, and gives them to the new sandbox
+before it attaches. `sbx-up -C claude` (or `all claude`) starts the agent with its `resume:` line
+from `agents/*.ref` (`claude --continue`, `codex resume --last`, `agy --continue`), falling back to a
+new conversation. Running processes can't come along: list servers and scripts as `startup` hooks
+in the project's mixin (see `project-template/.sbx-kits/project/project.yaml`), which sbx runs on
+every boot.
 
 `sbx-up reopen -- brew upgrade sbx` (`sup`) does the same without the rebuild, for when sbx itself
 has to restart: it stops the sessions, runs the command, then reattaches every tab or pane. The

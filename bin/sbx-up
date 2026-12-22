@@ -50,6 +50,9 @@
 #          mounts (sbx-up warns when -m asks for others; -r changes them), and rebuild-open and
 #          reopen pass them on.
 #   -n     print the commands instead of running them (no prompt)
+#   -C     continue the agent's last conversation: its `resume:` line from agents/AGENT.ref instead
+#          of `launch:` (no effect for shell, all without AGENT, or own ARGS). rebuild-open and
+#          reopen type it into every tab.
 #   -y     start without asking: by default sbx-up shows the sandbox, the directory it mounts and
 #          the kits it applies, and waits for a y on the terminal. Required when there is no
 #          terminal to ask on.
@@ -102,6 +105,13 @@
 # if stopped) and only create one when none exists. sbx keeps the kits a sandbox was created
 # with, so after changes to shell-base, agents/*.ref or .sbx-kits/ run with -r: that removes
 # the sandbox first, and anything installed by hand inside it is gone (put it in .sbx-kits/).
+# Two things do come along (not for a fresh sealed start): before the removal sbx-up saves the
+# published ports (`sbx port ls --json`) and the agents' conversations (HISTORY_PATHS, never logins
+# or settings) to ${XDG_STATE_HOME:-~/.local/state}/sbx-up/restore/<sandbox>/ (only you can read it); it then
+# creates the new sandbox with `sbx create`, copies the conversations back, publishes the ports
+# again and attaches with `sbx run --name`. A part that can't be saved or restored is reported and
+# kept for the next start; the rebuild goes on. Servers come back through the project's startup
+# hooks (see project-template/.sbx-kits/project/project.yaml), not from sbx-up.
 # sealed always creates a fresh sandbox, except with -k, which reuses a kept one (-r -k rebuilds it
 # from the current kits and keeps its workspace).
 #
@@ -113,9 +123,10 @@
 # alone, so the shared shell-base layers are built once, the rest in parallel from that cache.
 # Then it types `sbx-up -y <flavor> <project>` (or `sbx-up -y sealed -k [-c NAME] <flavor>`) into
 # the shell left in each tab or pane, which reattaches to the rebuilt sandbox. Tabs whose sandbox
-# failed to build stay at their shell prompt. Running sessions end (Claude Code's
-# history lives in the removed sandbox), and own launch ARGS fall back to the defaults (a tab
-# started with `sbx-up all AGENT` gets `all AGENT` again). Sealed
+# failed to build stay at their shell prompt. Running sessions end; the rebuild carries the
+# conversations and ports over (see above) and the typed command has -C, so an agent tab continues
+# its last conversation. Own launch ARGS fall back to the defaults (a tab started with
+# `sbx-up all AGENT` gets `all AGENT` again). Sealed
 # sandboxes without -k (sbx run --rm) are skipped, they start fresh anyway, and so are tmux panes
 # whose own process is sbx (no shell would be left).
 # reopen finds and stops the same terminals, then runs CMD (e.g. `brew upgrade sbx`, which ends
@@ -365,16 +376,17 @@ add_terminal() {
 }
 
 # For an all or agent-list sandbox, prints " AGENT" when its sbx runs that agent's launch line
-# (sbx-up all AGENT).
+# (sbx-up all AGENT), or its resume: line (after sbx-up -C).
 #   all_agent all 'sbx run --name shop-all -- -lc claude --permission-mode auto'  =>  ' claude'
 all_agent() {
   local agent launch
   case "$1" in all|*.*) ;; *) return 0 ;; esac
   is_flavor "$1" || return 0  # add_terminal reports an unknown flavor itself
   while IFS= read -r agent; do
-    launch="$(agent_launch "$agent")"
-    [ -n "$launch" ] || continue
-    case "$2" in *" -- -lc $launch") printf ' %s' "$agent"; return 0 ;; esac
+    for launch in "$(agent_launch "$agent")" "$(agent_resume "$agent")"; do
+      [ -n "$launch" ] || continue
+      case "$2" in *" -- -lc $launch") printf ' %s' "$agent"; return 0 ;; esac
+    done
   done < <(flavor_agents "$1")
 }
 
@@ -531,7 +543,7 @@ rebuild_open() {
         echo "sbx-up: sbx ls still fails after 60 seconds, not reattaching; once sbx works, run:" >&2
         for i in "${!TERM_TARGETS[@]}"; do
           case "$stuck" in *" $i "*) continue ;; esac
-          printf '  in %s %-12s  sbx-up -y %s\n' "$where" "${TERM_TARGETS[$i]}" "${TERM_ARGS[$i]}" >&2
+          printf '  in %s %-12s  sbx-up -y -C %s\n' "$where" "${TERM_TARGETS[$i]}" "${TERM_ARGS[$i]}" >&2
         done
         return 1
       fi
@@ -565,9 +577,10 @@ rebuild_open() {
         echo "sbx-up: ${TERM_NAMES[$i]} skipped, its $where left alone" >&2
         continue ;;
     esac
-    if ! type_into "$i" "sbx-up -y ${TERM_ARGS[$i]}"; then
+    # -C: an agent tab continues its last conversation (restored by the rebuild).
+    if ! type_into "$i" "sbx-up -y -C ${TERM_ARGS[$i]}"; then
       type_failed=1
-      echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?); run there: sbx-up -y ${TERM_ARGS[$i]}" >&2
+      echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?); run there: sbx-up -y -C ${TERM_ARGS[$i]}" >&2
     fi
   done
   [ "$failed" = " " ] && [ "$stuck" = " " ] && [ -z "$cmd_failed" ] && [ -z "$type_failed" ]
@@ -638,6 +651,11 @@ agent_ref() {
 agent_launch() {
   sed -n 's/^launch:[[:space:]]*//p' "$REPO/agents/$1.ref" | head -n 1
 }
+# The `resume:` line: the launch that continues the last conversation (-C); empty if none.
+#   agent_resume claude  =>  claude --continue --permission-mode auto || claude --permission-mode auto
+agent_resume() {
+  sed -n 's/^resume:[[:space:]]*//p' "$REPO/agents/$1.ref" | head -n 1
+}
 
 # Add-ons are the addons/<name>/ directories that hold <name>.yaml.
 #   addon_names  =>  orch
@@ -692,6 +710,143 @@ recorded_addons() {
     [ -n "$a" ] && [ -z "$src" ] && printf ' +%q' "$a"  # %q: the result goes through eval and into a terminal
   done <"$file"
   return 0
+}
+
+# Where sbx-up keeps what a recreated sandbox gets back, from the removal of the old sandbox until
+# the new one has it: ports, history and project (the workspace they belong to). Only the user can
+# read it: the conversations are in there.
+#   restore_dir shop-all  =>  ~/.local/state/sbx-up/restore/shop-all
+restore_dir() {
+  printf '%s/sbx-up/restore/%s\n' "${XDG_STATE_HOME:-$HOME/.local/state}" "$1"
+}
+
+# The agents' conversations, relative to the agent's home: what `claude --continue`,
+# `codex resume --last` and `agy --continue` read. Logins, keys and settings are left out on purpose.
+HISTORY_PATHS=(.claude/projects .claude/history.jsonl .claude/file-history .claude/todos
+  .codex/sessions .codex/history.jsonl
+  .gemini/antigravity-cli/conversations .gemini/antigravity-cli/brain
+  .gemini/antigravity-cli/conversation_summaries.db)
+
+# Turns `sbx port ls --json` into publish specs, one per line ([HOST_IP:]HOST_PORT:SANDBOX_PORT/PROTO).
+# The docs don't show the JSON, so this takes an array (or {ports: [...]}) of either strings like
+# sbx ls shows them or objects with the usual field names. Fails unless every entry is usable, so
+# no port is dropped without a word.
+#   [{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]
+#     =>  127.0.0.1:8080:3000/tcp4
+#   ["127.0.0.1:8080->3000/tcp4"]  =>  127.0.0.1:8080:3000/tcp4
+port_specs() {
+  local raw entries specs
+  raw="$(cat)"
+  entries="$(jq '(if type == "object" then (.ports // .Ports // []) else . end)
+    | if type == "array" then length else error("not a list") end' <<<"$raw")" || return 1
+  specs="$(jq -r '
+    def first_of(f): [f | select(. != null and . != "")] | first // null;
+    (if type == "object" then (.ports // .Ports // []) else . end) | .[]
+    | if type == "string" then
+        capture("^(?:(?<ip>.*):)?(?<hp>[0-9]+)->(?<sp>[0-9]+)(?:/(?<pr>[a-z0-9]+))?")
+        | {ip: .ip, hp: .hp, sp: .sp, pr: .pr}
+      else
+        {ip: first_of(.host_ip, .hostIP, .hostIp, .host_address, .hostAddress),
+         hp: first_of(.host_port, .hostPort),
+         sp: first_of(.sandbox_port, .sandboxPort, .container_port, .containerPort, .port),
+         pr: first_of(.protocol, .proto)}
+      end
+    | select(.hp != null and .sp != null)
+    | (.ip // "" | tostring | ltrimstr("[") | rtrimstr("]")) as $ip
+    | (if $ip == "" then "" elif ($ip | contains(":")) then "[\($ip)]:" else "\($ip):" end)
+      + "\(.hp):\(.sp)/\(.pr // "tcp4")"
+  ' <<<"$raw" | grep -E '^(\[[0-9a-fA-F:.]+\]:|[0-9.]+:)?[0-9]+:[0-9]+/[a-z0-9]+$')" || return 1
+  [ "$entries" -gt 0 ] && [ "$(wc -l <<<"$specs" | tr -d ' ')" = "$entries" ] || return 1
+  printf '%s\n' "$specs"
+}
+
+# Before a sandbox of PROJECT is removed to be created again: saves its published ports and its
+# agents' conversations to its restore_dir, so restore_sandbox can give them to the new one. A part
+# that can't be saved is reported and skipped; the rebuild goes on. What an earlier rebuild saved
+# and never restored is moved aside first, never overwritten. `sbx exec` starts a stopped sandbox.
+#   save_sandbox shop-all /Users/me/projects/shop
+#     =>  ~/.local/state/sbx-up/restore/shop-all/ports      127.0.0.1:8080:3000/tcp4
+#         ~/.local/state/sbx-up/restore/shop-all/history    (base64 of a .tgz)
+#         ~/.local/state/sbx-up/restore/shop-all/project    /Users/me/projects/shop
+save_sandbox() {
+  local name="$1" project="$2" dir raw specs rc=0 aside
+  dir="$(restore_dir "$name")"
+  if [ -n "$DRY_RUN" ]; then
+    run sbx port ls "$name" --json
+    run sbx exec --no-progress -u 1000 "$name" sh -c "(save ${HISTORY_PATHS[*]} as base64)"
+    return 0
+  fi
+  if [ -e "$dir/ports" ] || [ -e "$dir/history" ]; then
+    aside="$dir.$(date +%Y%m%d-%H%M%S)"
+    mv "$dir" "$aside"
+    echo "sbx-up: $name: an earlier rebuild's ports or conversations were never restored; moved to $aside" >&2
+  fi
+  # Subshell: umask 077 (only the user reads the conversations) stays inside.
+  ( umask 077; mkdir -p "$dir"; chmod 700 "$dir"; printf '%s\n' "$project" >"$dir/project" )
+  if raw="$(sbx port ls "$name" --json 2>/dev/null)"; then
+    if specs="$(port_specs <<<"$raw" 2>/dev/null)"; then
+      printf '%s\n' "$specs" >"$dir/ports"
+      echo "sbx-up: $name: saved published ports $(tr '\n' ' ' <"$dir/ports")" >&2
+    # No ports: null, [] or {"ports": []}. Anything else it couldn't read whole is kept for the user.
+    elif ! jq -e '. == null or . == [] or (type == "object" and ((.ports // .Ports) == []))' \
+         <<<"$raw" >/dev/null 2>&1; then
+      printf '%s\n' "$raw" >"$dir/ports.unread"
+      echo "sbx-up: $name: cannot read all of sbx port ls --json, publish its ports again by hand (saved in $dir/ports.unread)" >&2
+    fi
+  else
+    echo "sbx-up: $name: sbx port ls failed, publish its ports again by hand" >&2
+  fi
+  # base64, so nothing in the way (a TTY, line endings) can change the archive. Exit 3: no history.
+  # shellcheck disable=SC2016  # expanded inside the sandbox
+  ( umask 077; exec sbx exec --no-progress -u 1000 "$name" sh -c '
+    cd /home/agent || exit 1
+    for p; do [ ! -e "$p" ] || set -- "$@" "$p"; shift; done
+    [ $# -gt 0 ] || exit 3
+    f=$(mktemp) && tar -czf "$f" "$@" && base64 "$f"; s=$?; rm -f "$f"; exit $s
+  ' sh "${HISTORY_PATHS[@]}" >"$dir/history.new" 2>/dev/null ) || rc=$?
+  case "$rc" in
+    0) mv -f "$dir/history.new" "$dir/history"
+       echo "sbx-up: $name: saved the agents' conversations" >&2 ;;
+    3) rm -f "$dir/history.new" ;;
+    *) rm -f "$dir/history.new"
+       echo "sbx-up: $name: cannot save the agents' conversations (sbx exec failed), they go with the sandbox" >&2 ;;
+  esac
+}
+
+# After a sandbox of PROJECT is created again: copies the saved conversations back and publishes
+# the saved ports, then drops each part that worked (and the folder once empty). One that fails
+# stays, with a message. Saved for another project (same folder name): left alone.
+#   restore_sandbox shop-all /Users/me/projects/shop
+#     =>  sbx exec -i ... tar -x; sbx port publish shop-all 127.0.0.1:8080:3000/tcp4
+restore_sandbox() {
+  local name="$1" project="$2" dir specs=() line
+  dir="$(restore_dir "$name")"
+  [ -d "$dir" ] || return 0
+  if [ "$(cat "$dir/project" 2>/dev/null)" != "$project" ]; then
+    echo "sbx-up: $name: the saved ports and conversations in $dir belong to $(cat "$dir/project" 2>/dev/null || echo 'an unknown project'), not $project; left alone" >&2
+    return 0
+  fi
+  if [ -f "$dir/history" ]; then
+    # shellcheck disable=SC2016  # expanded inside the sandbox
+    if run sbx exec --no-progress -i -u 1000 "$name" sh -c '
+      f=$(mktemp) && tr -d "\r" | base64 -d >"$f" && tar -xzf "$f" -C /home/agent; s=$?; rm -f "$f"; exit $s
+    ' <"$dir/history"; then
+      run rm -f "$dir/history"
+    else
+      echo "sbx-up: $name: cannot restore the agents' conversations; kept in $dir/history" >&2
+    fi
+  fi
+  if [ -f "$dir/ports" ]; then
+    while IFS= read -r line; do [ -z "$line" ] || specs+=("$line"); done <"$dir/ports"
+    if [ ${#specs[@]} -eq 0 ] || run sbx port publish "$name" "${specs[@]}"; then
+      run rm -f "$dir/ports"
+    else
+      echo "sbx-up: $name: cannot publish its ports again (${specs[*]}); kept in $dir/ports" >&2
+    fi
+  fi
+  if [ ! -e "$dir/history" ] && [ ! -e "$dir/ports" ] && [ ! -e "$dir/ports.unread" ]; then
+    run rm -rf "$dir"
+  fi
 }
 
 # Where sbx-up records the extra mounts (-m) a sandbox was created with, one per line, in the form
@@ -858,6 +1013,7 @@ DRY_RUN=""
 REBUILD=""
 BUILD_ONLY=""
 YES=""
+CONTINUE=""
 REOPEN=""
 REOPEN_CMD=()
 MOUNT_SPECS=()
@@ -867,6 +1023,7 @@ while [ $# -gt 0 ]; do
     -r) REBUILD=1; shift ;;
     -b) BUILD_ONLY=1; REBUILD=1; shift ;;
     -y) YES=1; shift ;;
+    -C) CONTINUE=1; shift ;;
     -m) [ $# -ge 2 ] || usage; MOUNT_SPECS+=("$2"); shift 2 ;;
     -h|--help) usage 0 ;;
     *) break ;;
@@ -1034,6 +1191,10 @@ esac
 if [ ${#ARGS[@]} -eq 0 ] && [ -n "$LAUNCH_AGENT" ]; then
   LAUNCH="$(agent_launch "$LAUNCH_AGENT")"
   [ -n "$LAUNCH" ] || { echo "sbx-up: no launch: line in $REPO/agents/$LAUNCH_AGENT.ref" >&2; exit 1; }
+  # -C: continue the last conversation, where the agent has a resume: line.
+  if [ -n "$CONTINUE" ] && [ -n "$(agent_resume "$LAUNCH_AGENT")" ]; then
+    LAUNCH="$(agent_resume "$LAUNCH_AGENT")"
+  fi
   ARGS=(-lc "$LAUNCH")
 fi
 [ ${#ARGS[@]} -gt 0 ] || ARGS=(-l)
@@ -1197,9 +1358,20 @@ fi
 
 # Remove the sandbox being replaced before touching its workspace: if removal fails, set -e stops
 # here and the old sandbox keeps its files.
+# A kept sandbox (not a fresh sealed one) first saves its ports and conversations for the new one.
+RESTORE=""
 if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
+  if [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ]; then
+    save_sandbox "$NAME" "$PROJECT"
+    RESTORE=1
+  fi
   echo "sbx-up: removing existing sandbox $NAME" >&2
   run sbx rm -f "$NAME"
+fi
+# Saved by an earlier rebuild that stopped before restoring: the new sandbox still gets them.
+if [ -z "$REUSE" ] && { [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ]; } &&
+   { [ -f "$(restore_dir "$NAME")/ports" ] || [ -f "$(restore_dir "$NAME")/history" ]; }; then
+  RESTORE=1
 fi
 if [ -n "$RECORD" ]; then
   mv -f "$RECORD_NEW" "$RECORD"
@@ -1246,6 +1418,20 @@ CMD=(sbx run --name "$NAME")
 CMD+=("$REPO/shell-base" "$PROJECT")
 [ ${#MOUNTS[@]} -eq 0 ] || CMD+=("${MOUNTS[@]}")
 [ -n "$BUILD_ONLY" ] || [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")
+
+# Something to give back (ports, conversations): create the sandbox without attaching, restore,
+# then attach the way a reused sandbox does. sbx-up still ends in exec sbx (see above).
+if [ -n "$RESTORE" ]; then
+  CMD=(sbx create --name "$NAME")
+  [ ${#KITS[@]} -eq 0 ] || CMD+=("${KITS[@]}")
+  CMD+=("$REPO/shell-base" "$PROJECT")
+  [ ${#MOUNTS[@]} -eq 0 ] || CMD+=("${MOUNTS[@]}")
+  run "${CMD[@]}"
+  restore_sandbox "$NAME" "$PROJECT"
+  [ -z "$BUILD_ONLY" ] || exit 0
+  CMD=(sbx run --name "$NAME")
+  [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")
+fi
 
 if [ -n "$DRY_RUN" ]; then
   run "${CMD[@]}"

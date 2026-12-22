@@ -3,5 +3,8 @@
 # codex asks you to log in inside the sandbox. The mixin seeds ~/.codex/config.toml with
 # approval_policy = "never" and sandbox_mode = "danger-full-access" (the sandbox is the boundary).
 # launch: what `sbx-up codex` runs in the sandbox (bash -lc '<launch>').
+# resume: the same, continuing the last conversation (sbx-up -C, which rebuild-open and reopen
+#   use); falls back to a new one when there is none.
 sbx/codex-mixin:0.177.4@sha256:25fa7e622be26423d8e1619772547bccb050c6dca046d6aa7f82169e864dcc4c
 launch: codex
+resume: codex resume --last || codex
