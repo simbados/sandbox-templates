@@ -107,9 +107,10 @@ sbx-up reopen -- brew upgrade sbx  # update sbx, then reattach every open tab (n
 
 ### Shortcuts
 
-Short fish functions for the host (`~/.config/fish/config.fish`). `se` and `spp` target the
-`<project>-all` sandbox of the current git repo, also from one of its worktrees (or of the current
-directory outside git):
+Add these functions to the host's `~/.config/fish/config.fish`. Run `se` to open a shell or
+`se git status` to run a command. It looks for an existing sandbox whose first workspace is
+the current Git repo's main checkout (or the current directory outside Git). It prefers
+`<project>-all`, uses a sole match, and lists ambiguous matches. `spp` still targets `<project>-all`.
 
 ```fish
 function sa  --description 'sbx-up all (sa -r rebuilds, sa claude starts claude in it)'
@@ -129,10 +130,13 @@ end
 function sup --description 'update sbx and reattach every open sandbox tab (sup -n dry-runs)'
     sbx-up $argv reopen -- brew upgrade sbx
 end
-function __sbx_all --description 'name of the current project\'s <project>-all sandbox'
+function __sbx_project
     # The main checkout, also from a worktree in .worktrees/<name>; outside git, the current dir.
     set -l dir (git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | string replace -rf '/\.git$' '')
-    test -n "$dir"; or set dir (pwd -P)
+    test -n "$dir"; and echo "$dir"; or pwd -P
+end
+function __sbx_all
+    set -l dir (__sbx_project)
     # Same name as sbx-up's slug: lowercase, other characters to -, no leading/double/trailing -.
     set -l name (basename $dir | string lower | string replace -ra '[^a-z0-9.-]' - \
         | string replace -r '^[^a-z0-9]*' '' | string replace -ra -- '-{2,}' - | string replace -r -- '-$' '')
@@ -142,11 +146,28 @@ function __sbx_all --description 'name of the current project\'s <project>-all s
     end
     echo $name-all
 end
-function se  --description 'shell (or a command) in <project>-all'
+# Example: se git status
+function se --description 'open an existing sandbox for this project'
+    set -l dir (__sbx_project)
+    set -l preferred (__sbx_all)
+    set -l listing (sbx ls --json | string collect)
+    test $pipestatus[1] -eq 0; or return 1
+    set -l names (echo "$listing" | jq -r --arg dir "$dir" '.[] | select(.workspaces[0] == $dir) | .name')
+    or return 1
+    if contains -- "$preferred" $names
+        set names "$preferred"
+    else if test (count $names) -eq 0
+        echo "No sandbox for $dir. Run sa to start one." >&2
+        return 1
+    else if test (count $names) -gt 1
+        echo "Multiple sandboxes for $dir. Choose one with sbx exec -it NAME bash -l" >&2
+        printf '  %s\n' $names >&2
+        return 1
+    end
     test (count $argv) -gt 0; or set argv bash -l
     set -l flags -i
     isatty stdin; and isatty stdout; and set flags -it
-    sbx exec $flags (__sbx_all) $argv
+    sbx exec $flags $names[1] $argv
 end
 function spp --description 'publish ports of <project>-all, e.g. spp 8080'
     sbx port publish (__sbx_all) $argv
