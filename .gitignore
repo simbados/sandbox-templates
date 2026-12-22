@@ -3,3 +3,4 @@ tmux/**
 .claude/settings.local.json
 .worktrees/
 __pycache__/
+docs/sbx-cli/
