@@ -2,13 +2,15 @@
 """brain - a project's tasks and docs in .brain/ at the project root.
 
     .brain/project.json          {"schema": 1, "name": "...", "summary": "..."}
-    .brain/tasks.json            {"schema": 1, "tasks": [...]}        (not committed)
-    .brain/archive/YYYY-MM.json  done tasks older than 48 hours        (not committed)
+    .brain/tasks.json            {"schema": 1, "tasks": [...]}
+    .brain/archive/YYYY-MM.json  done tasks older than 48 hours
     .brain/docs/index.html       the project's docs, self-contained HTML
+
+None of it is in git (.brain/.gitignore is "*"), so no branch switch or merge changes it: it lives
+in the main checkout, and every worktree uses that one.
 
 brain is the only writer of tasks.json. Every write locks .brain/.lock, re-reads, writes a temp
 file and renames it into place. check and ls only read, so they work on a read-only mount.
-In a git worktree the tasks are those of the main checkout: one task list per project.
 Standard library only; the shebang is the system Python, not a project's mise Python.
 """
 import argparse
@@ -38,7 +40,7 @@ DOC_PATH_RE = re.compile(r"^docs(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$")
 DOC_SECTION_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 ARCHIVE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\.json$")
 ARCHIVE_AFTER = dt.timedelta(hours=48)
-GITIGNORE = "tasks.json\narchive/\n.lock\n.tmp-*\n"
+GITIGNORE = "*\n"  # all of .brain/, this file too
 
 # External resources in docs. Plain <a href> links are fine; anything the page loads is not.
 EXT = r"""\s*["']?\s*(?:https?:)?//"""
@@ -105,12 +107,11 @@ def git_main(start):
 
 
 def find_roots(start=None, walk=True):
-    """(tasks root, docs root): the project folder whose .brain/ holds the tasks, and the one
-    whose .brain/docs/ you are working on. They differ only in a git worktree:
+    """(root, here): the project folder whose .brain/ to use, and the checkout you are in.
     find_roots("/p/shop/.worktrees/feat")  =>  ("/p/shop", "/p/shop/.worktrees/feat")
-    In git the tasks are the main checkout's. Outside git: the nearest folder with .brain/, walking
-    up like git does (only start itself with walk=False). A worktree whose main checkout git can't
-    reach is an error, so it never starts a second task list.
+    In git it's the main checkout, also from a worktree. Outside git: the nearest folder with
+    .brain/, walking up like git does (only start itself with walk=False). A worktree whose main
+    checkout git can't reach is an error, so it never starts a second .brain/.
     """
     start = os.path.realpath(start or os.getcwd())
     main, top = git_main(start)
@@ -133,14 +134,11 @@ def find_roots(start=None, walk=True):
         raise BrainError(f"{brain} or its archive/ is a symlink; refusing to use it")
     if not os.path.isdir(brain):
         raise BrainError(f"no .brain/ in {root} (brain init there creates one)")
-    if here != root:
-        if os.path.islink(os.path.join(here, ".brain")):
-            raise BrainError(f"{here}/.brain is a symlink; refusing to use it")
     return root, here
 
 
 def find_root(start=None):
-    return find_roots(start)[0]
+    return find_roots(start)[0]  # .brain/ is the main checkout's, also in a worktree
 
 
 # ---------------------------------------------------------------- reading and writing
@@ -310,10 +308,10 @@ def checked_doc(doc):
     return doc
 
 
-def warn_missing_doc(doc, docs_root):
+def warn_missing_doc(doc, root):
     """After saving: warn when the linked page isn't there (yet)."""
     page = doc.partition("#")[0]
-    if not os.path.isfile(os.path.join(docs_root, ".brain", page)):
+    if not os.path.isfile(os.path.join(root, ".brain", page)):
         print(f"brain: warning: .brain/{page} doesn't exist (saved anyway)", file=sys.stderr)
 
 
@@ -356,9 +354,7 @@ INDEX_HTML = """<!DOCTYPE html>
 
 def cmd_init(args):
     start = os.path.realpath(os.getcwd())
-    main, top = git_main(start)
-    if main and top != main:
-        raise BrainError(f"this is a git worktree; run brain init in the main checkout {main}")
+    main, _ = git_main(start)  # in a worktree too: .brain/ goes to the main checkout
     if not main and os.path.isfile(os.path.join(start, ".git")):
         raise BrainError(f"{start} is a git worktree, but git can't reach its main checkout")
     root = main or start
@@ -388,7 +384,7 @@ def cmd_init(args):
 def cmd_add(args):
     if not args.title.strip():
         raise BrainError("the title is empty")
-    root, docs_root = find_roots()
+    root = find_root()
     doc = checked_doc(args.doc) if args.doc is not None else None
     sandbox = os.environ.get("SANDBOX_NAME")
     with changing(root) as tasks:
@@ -406,7 +402,7 @@ def cmd_add(args):
             task["doc"] = doc
         tasks.append(task)
     if doc:
-        warn_missing_doc(doc, docs_root)
+        warn_missing_doc(doc, root)
     print(task_id)
 
 
@@ -426,13 +422,13 @@ def cmd_move(args, state=None):
 
 
 def cmd_doc(args):
-    root, docs_root = find_roots()
+    root = find_root()
     doc = checked_doc(args.path)
     with changing(root) as tasks:
         task = get(tasks, args.id)
         task["doc"] = doc
         task["updated"] = stamp()
-    warn_missing_doc(doc, docs_root)
+    warn_missing_doc(doc, root)
     print(f"{args.id} doc {doc}")
 
 
@@ -456,9 +452,19 @@ def cmd_ls(args):
 
 # ---------------------------------------------------------------- check
 
-def check(root, docs_root=None):
+def git_tracked(root):
+    """How many files under root/.brain/ git tracks; 0 when none or git can't tell (no git, not a
+    repo, or the hub's read-only mount where git refuses the folder)."""
+    try:
+        out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--", ".brain"],
+                             capture_output=True, check=False, timeout=5, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return 0
+    return len([f for f in out.stdout.split(b"\0") if f]) if out.returncode == 0 else 0
+
+
+def check(root, here=None):
     """Every problem in root/.brain/ as {"file", "task", "field", "message"}; [] when all is well.
-    The docs come from docs_root (default root): in a worktree, the branch's docs.
     check("/p/shop")  =>  [{"file": ".brain/tasks.json", "task": "t-7f3a", "field": "state",
                             "message": "unknown state 'later'"}]
     """
@@ -467,9 +473,9 @@ def check(root, docs_root=None):
     def err(file, message, task=None, field=None):
         errors.append({"file": file, "task": task, "field": field, "message": message})
 
-    def symlinks(base, only=None):
+    def symlinks(base):
         """The .brain/ paths under base that are symlinks (reported), or None if .brain/ itself is
-        one or is missing (reported). only: just these top-level entries of .brain/."""
+        one or is missing (reported)."""
         brain = os.path.join(base, ".brain")
         if os.path.islink(brain) or not os.path.isdir(brain):
             err(".brain", f"no .brain/ folder in {base}" if not os.path.islink(brain)
@@ -477,9 +483,6 @@ def check(root, docs_root=None):
             return None
         found = set()
         for folder, dirs, files in os.walk(brain):
-            if only is not None and folder == brain:
-                dirs[:] = [d for d in dirs if d in only]
-                files = [f for f in files if f in only]
             for name in dirs + files:
                 path = os.path.join(folder, name)
                 if os.path.islink(path):
@@ -505,17 +508,29 @@ def check(root, docs_root=None):
             err(rel, f"is not valid JSON: {e}")
             return unread
 
-    # Tasks come from root. project.json and docs/ are committed, so in a worktree (docs_root)
-    # the branch's copies are checked.
-    docs_root = docs_root or root
-    links = symlinks(root, None if docs_root == root else {"tasks.json", "archive"})
+    links = symlinks(root)
     if links is None:
         return errors
-    doc_links = links if docs_root == root else symlinks(docs_root)
-    if doc_links is None:
-        return errors
     brain = os.path.join(root, ".brain")
-    project = load(docs_root, doc_links, ".brain/project.json")
+    # .brain/ stays out of git, so a branch switch can't take it away or bring in an old copy.
+    if ".brain/.gitignore" not in links:
+        try:
+            with open(os.path.join(brain, ".gitignore"), "rb") as f:
+                ignore = f.read()
+        except OSError:
+            ignore = None
+        if ignore not in (b"*", b"*\n", b"*\r\n"):  # exactly: git reads " *" or "* " differently
+            err(".brain/.gitignore", 'must contain just "*", so git ignores all of .brain/')
+    if here and here != root and os.path.lexists(os.path.join(here, ".brain")):
+        err(".brain", f"{here}/.brain is an old copy; the real one is {brain}: delete it")
+    for checkout in dict.fromkeys([root, here or root]):  # in a worktree, its branch too
+        tracked = git_tracked(checkout)
+        if tracked:
+            where = (f" on the branch of {checkout}" if checkout != root
+                     else f" in the main checkout {root}" if here and here != root else "")
+            err(".brain", f"git tracks {tracked} file(s) in .brain/{where}; untrack them there "
+                "with git rm -r --cached .brain and commit that")
+    project = load(root, links, ".brain/project.json")
     if project is not unread:
         if not isinstance(project, dict):
             err(".brain/project.json", "is not an object")
@@ -620,8 +635,7 @@ def check(root, docs_root=None):
             if isinstance(t.get("doc"), str) and doc_problem(t["doc"]):
                 bad("doc", doc_problem(t["doc"]))
 
-    root, links = docs_root, doc_links
-    docs = os.path.join(docs_root, ".brain", "docs")
+    docs = os.path.join(root, ".brain", "docs")
     if ".brain/docs/index.html" not in links and not os.path.isfile(os.path.join(docs, "index.html")):
         err(".brain/docs/index.html", "is missing")
     if os.path.isdir(docs) and ".brain/docs" not in links:
@@ -642,6 +656,10 @@ def check(root, docs_root=None):
                 for number in sorted({text.count("\n", 0, i) + 1 for i in starts}):
                     err(rel, f"line {number} loads an external resource")
     return errors
+
+
+def cmd_path(args):
+    print(os.path.join(find_root(), ".brain"))
 
 
 def cmd_check(args):
@@ -690,6 +708,8 @@ def main(argv=None):
     s = sub.add_parser("ls", help="open tasks, grouped by state")
     s.add_argument("--all", action="store_true", help="include done tasks")
     s.set_defaults(run=cmd_ls)
+    s = sub.add_parser("path", help="print the .brain/ folder in use (the main checkout's)")
+    s.set_defaults(run=cmd_path)
     s = sub.add_parser("check", help="validate .brain/ (exit 1 on errors)")
     s.add_argument("--json", action="store_true")
     s.add_argument("path", nargs="?", help="the project folder (default: found from here)")
