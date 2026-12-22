@@ -1,0 +1,67 @@
+# sbx-up shortcuts for the host's fish shell. Copy the whole file into ~/.config/fish/config.fish
+# (copy, don't source: this repo is mounted into sandboxes). Picking some: se and spp need the
+# helpers __sbx_project and __sbx_all too.
+#   sa [-r] [AGENT]   sbx-up all for this project (sa -r rebuilds, sa claude starts claude)
+#   sr [-n]           rebuild every open sandbox tab (sbx-up rebuild-open)
+#   sup [-n]          brew upgrade sbx, then reattach every tab (sbx-up reopen)
+#   se [CMD...]       shell (or a command) in this project's existing sandbox; prefers <project>-all
+#   spp PORT...       publish ports of <project>-all, e.g. spp 8080
+function sa  --description 'sbx-up all (sa -r rebuilds, sa claude starts claude in it)'
+    set -l flags
+    while set -q argv[1]; and string match -qr -- '^(-[a-z]|--help)$' $argv[1]
+        set -a flags $argv[1]; set -e argv[1]
+        # -m takes a path
+        if test "$flags[-1]" = -m; and set -q argv[1]
+            set -a flags $argv[1]; set -e argv[1]
+        end
+    end
+    sbx-up $flags all $argv
+end
+function sr  --description 'sbx-up rebuild-open (sr -n dry-runs)'
+    sbx-up $argv rebuild-open
+end
+function sup --description 'update sbx and reattach every open sandbox tab (sup -n dry-runs)'
+    sbx-up $argv reopen -- brew upgrade sbx
+end
+function __sbx_project
+    # The main checkout, also from a worktree in .worktrees/<name>; outside git, the current dir.
+    set -l dir (git rev-parse --path-format=absolute --git-common-dir 2>/dev/null | string replace -rf '/\.git$' '')
+    test -n "$dir"; and echo "$dir"; or pwd -P
+end
+function __sbx_all
+    set -l dir (__sbx_project)
+    # Same name as sbx-up's slug: lowercase, other characters to -, no leading/double/trailing -.
+    set -l name (basename $dir | string lower | string replace -ra '[^a-z0-9.-]' - \
+        | string replace -r '^[^a-z0-9]*' '' | string replace -ra -- '-{2,}' - | string replace -r -- '-$' '')
+    test -n "$name"; or set name project
+    if string match -qr '^sealed(-|$)' -- $name
+        set name project-$name
+    end
+    echo $name-all
+end
+# Example: se git status
+function se --description 'open an existing sandbox for this project'
+    set -l dir (__sbx_project)
+    set -l preferred (__sbx_all)
+    set -l listing (sbx ls --json | string collect)
+    test $pipestatus[1] -eq 0; or return 1
+    set -l names (echo "$listing" | jq -r --arg dir "$dir" '.[] | select(.workspaces[0] == $dir) | .name')
+    or return 1
+    if contains -- "$preferred" $names
+        set names "$preferred"
+    else if test (count $names) -eq 0
+        echo "No sandbox for $dir. Run sa to start one." >&2
+        return 1
+    else if test (count $names) -gt 1
+        echo "Multiple sandboxes for $dir. Choose one with sbx exec -it NAME bash -l" >&2
+        printf '  %s\n' $names >&2
+        return 1
+    end
+    test (count $argv) -gt 0; or set argv bash -l
+    set -l flags -i
+    isatty stdin; and isatty stdout; and set flags -it
+    sbx exec $flags $names[1] $argv
+end
+function spp --description 'publish ports of <project>-all, e.g. spp 8080'
+    sbx port publish (__sbx_all) $argv
+end
