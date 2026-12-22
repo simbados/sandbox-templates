@@ -23,7 +23,10 @@ Adds to the notes sbx loads; where they differ, this file wins.
 
 ## Git
 
-- Never commit directly to `main`. Work in a git worktree on a new branch: `git fetch origin && git worktree add -b <branch> .worktrees/<name> origin/main` (from `HEAD` if there is no remote). Use a flat `<name>` without slashes (e.g. `feat-shortcuts` for `feat/shortcuts`), so removing the worktree leaves no empty parent directory.
+- The main checkout belongs to the user: there, never switch branches, pull, reset, stash, rebase or commit (no `git checkout`, `switch`, `pull`, `reset`, `stash`, `rebase`). It stays on whatever branch the user left it on.
+- Do all work, including reviewing or testing someone else's branch, in a git worktree under `.worktrees/<name>`: `git fetch origin && git worktree add -b <branch> .worktrees/<name> origin/main` for new work (from `HEAD` if there is no remote), `git worktree add .worktrees/<name> <branch>` for an existing one. Use a flat `<name>` without slashes (e.g. `feat-shortcuts` for `feat/shortcuts`), so removing the worktree leaves no empty parent directory. Never commit directly to `main`.
+- Keep `.worktrees/` out of the user's `git status` without touching the project's files: `x="$(git rev-parse --git-common-dir)/info/exclude"; grep -qxF '/.worktrees/' "$x" || echo '/.worktrees/' >> "$x"` (before the first `worktree add`; works from any checkout).
+- Once a branch's pull request is merged or closed, remove its worktree (`git worktree remove .worktrees/<name>`) and its local branch.
 - Commit each verified step yourself, as `[type] summary` (lowercase, imperative; `feat`, `fix`, `chore`, `refactor`, `docs`, `test`), plus a body on why if needed. Commits stay unsigned.
 - When a feature is done, verified and reviewed (see `## Review`), push its branch to the project's existing remote and open a pull request there. No remote: don't push. Never push to `main`, push to any other repository, create a repository or add a remote.
 - On GitHub push with `gh-push-verified` (GitHub-signed commits), elsewhere with `git push`.
