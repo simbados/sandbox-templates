@@ -90,3 +90,11 @@ Changing the base: edit `shell-base/` directly; after `mise.toml` changes, run
 - v3 kits can't be mixed with v1/v2 kits, and a kit set needs published registry references.
 - If `sbx skills ls` on the host still lists `scan-dependencies` or `hunk-diff`, remove them
   (`sbx skills rm NAME`): they hide the bundled skills.
+
+## Agent guidance
+
+At startup, `shell-base` saves Docker's guidance beside each agent's instructions as
+`~/.codex/sbx-guidance.md` or `~/.claude/sbx-guidance.md`. Antigravity shares Codex's file.
+A Bash login retries if Docker adds the block later. Only a complete, marked prefix moves.
+The short rules in `shell-base/config/AGENTS.md` and Docker's kit list remain loaded.
+Rebuild existing sandboxes to pick up the change.

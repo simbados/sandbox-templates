@@ -1,0 +1,40 @@
+#!/bin/bash
+# Called at startup and again on login if sbx wrote its guidance after startup.
+set -u
+umask 077
+
+# Example: compact /home/agent/.codex/AGENTS.md
+compact() (
+  file=$1
+  [[ -f $file && ! -L $file ]] || exit 0
+  # Lock the directory inode so replacing the file does not release the lock.
+  exec 9< "${file%/*}" || exit 1
+  flock -n 9 || exit 1
+  IFS= read -r first < "$file" || exit 0
+  [[ $first == '<!-- sbx:guidance start -->' ]] || exit 0
+
+  tmp=$(mktemp -d "$file.tmp.XXXXXX") || exit 1
+  trap 'rm -rf "$tmp"' EXIT
+  cp "$file" "$tmp/source" || exit 1
+  # Only accept a single, complete prefix. Keep unknown formats intact.
+  end=$(awk '
+    /^<!-- sbx:guidance start -->$/ { starts++; start=NR }
+    /^<!-- sbx:guidance end -->$/ { ends++; last=NR }
+    END { if (starts == 1 && start == 1 && ends == 1 && last > 2) print last }
+  ' "$tmp/source") || exit 1
+  [[ -n $end ]] || exit 0
+  head -n "$end" "$tmp/source" > "$tmp/reference" || exit 1
+  tail -n "+$((end + 1))" "$tmp/source" > "$tmp/short" || exit 1
+  [[ -s $tmp/short ]] || exit 0
+
+  # sbx does not take our lock. Leave a changed file intact for the next run.
+  cmp -s "$tmp/source" "$file" || exit 1
+  mv -fT "$tmp/reference" "${file%/*}/sbx-guidance.md" || exit 1
+  cmp -s "$tmp/source" "$file" || exit 1
+  mv -fT "$tmp/short" "$file" || exit 1
+)
+
+status=0
+compact "$HOME/.codex/AGENTS.md" || status=1
+compact "$HOME/.claude/CLAUDE.md" || status=1
+exit "$status"

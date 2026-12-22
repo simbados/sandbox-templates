@@ -2,7 +2,7 @@
 # Run from the repository root with bash tests/scripts.sh.
 set -euo pipefail
 
-for script in bin/* scripts/*.sh .github/scripts/*.sh shell-base/config/git/gh-push-verified tests/*.sh; do
+for script in shell-base/config/{compact-guidance,guidance-login.sh} bin/* scripts/*.sh .github/scripts/*.sh shell-base/config/git/gh-push-verified tests/*.sh; do
   bash -n "$script"
 done
 
@@ -11,6 +11,62 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME=$tmp XDG_STATE_HOME=$tmp/state XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 export PATH="$tmp/bin:$PATH"
+# Exercise both injected files without changing the running sandbox.
+(
+  helper=shell-base/config/compact-guidance
+  export HOME=$tmp/guidance
+  mkdir -p "$HOME"/{.claude,.codex}
+  bash "$helper"
+  printf '%s\n' '<!-- sbx:guidance start -->' 'Docker notes' '<!-- sbx:guidance end -->' > "$tmp/prefix"
+  printf '\n@AGENTS.md\n\n<!-- sbx:kits-section start -->\nKits\n<!-- sbx:kits-section end -->\n' > "$tmp/body"
+  for file in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
+    cat "$tmp/prefix" "$tmp/body" > "$file"
+  done
+  bash "$helper"
+  bash "$helper"
+  for file in "$HOME/.claude/CLAUDE.md" "$HOME/.codex/AGENTS.md"; do
+    cmp "$tmp/body" "$file"
+    cmp "$tmp/prefix" "${file%/*}/sbx-guidance.md"
+  done
+  cat "$tmp/prefix" "$tmp/prefix" "$tmp/body" > "$HOME/.codex/AGENTS.md"
+  head -n 2 "$tmp/prefix" > "$HOME/.claude/CLAUDE.md"
+  bash "$helper"
+  cmp <(cat "$tmp/prefix" "$tmp/prefix" "$tmp/body") "$HOME/.codex/AGENTS.md"
+  cmp <(head -n 2 "$tmp/prefix") "$HOME/.claude/CLAUDE.md"
+  cat "$tmp/prefix" "$tmp/body" > "$HOME/.codex/AGENTS.md"
+  cat "$tmp/prefix" "$tmp/body" > "$HOME/.claude/CLAUDE.md"
+  rm "$HOME/.codex/sbx-guidance.md"
+  mkdir "$HOME/.codex/sbx-guidance.md"
+  if bash "$helper" 2>/dev/null; then exit 1; fi
+  cmp <(cat "$tmp/prefix" "$tmp/body") "$HOME/.codex/AGENTS.md"
+  cmp "$tmp/body" "$HOME/.claude/CLAUDE.md"
+  rmdir "$HOME/.codex/sbx-guidance.md"
+
+  # A concurrent login cannot compact the locked file.
+  (
+    exec 8< "$HOME/.codex"
+    flock 8
+    if bash "$helper"; then exit 1; fi
+    cmp <(cat "$tmp/prefix" "$tmp/body") "$HOME/.codex/AGENTS.md"
+  )
+
+  # Simulate sbx appending a kit while the helper publishes the reference.
+  mkdir "$tmp/late"
+  cat > "$tmp/late/mv" <<'STUB'
+#!/bin/bash
+/bin/mv "$@" || exit 1
+if [[ $3 == */sbx-guidance.md ]]; then
+  echo 'Late kit' >> "$HOME/.codex/AGENTS.md"
+fi
+STUB
+  chmod +x "$tmp/late/mv"
+  if PATH="$tmp/late:$PATH" bash "$helper"; then exit 1; fi
+  cmp <(cat "$tmp/prefix" "$tmp/body"; echo 'Late kit') "$HOME/.codex/AGENTS.md"
+  bash "$helper"
+  cmp <(cat "$tmp/body"; echo 'Late kit') "$HOME/.codex/AGENTS.md"
+  cmp "$tmp/prefix" "$HOME/.codex/sbx-guidance.md"
+)
+
 mkdir -p "$tmp"/{bin,a/shop/.git,b/shop,sealed,linked,hooked/.git/hooks,fresh,.github/workflows}
 cat > "$tmp/bin/sbx" <<'STUB'
 #!/usr/bin/env bash
