@@ -247,6 +247,10 @@ COPY config/claude/managed-settings.json /etc/claude-code/managed-settings.json
 # ~/.claude/CLAUDE.md, where sbx keeps the file's own content and adds a marked block.
 COPY --chown=agent:agent config/AGENTS.md /home/agent/.codex/AGENTS.md
 
+# Keep Docker troubleshooting available on demand, including after late injection.
+COPY --chmod=0755 config/compact-guidance /usr/local/bin/compact-guidance
+COPY config/guidance-login.sh /etc/profile.d/sbx-guidance.sh
+
 # Ships this repo's agent skills (shell-base/skills/<name>/SKILL.md) in the image. shell-base.yaml
 # declares one com.docker.sandbox/agent-skill@1 entry per skill, and sbx exposes each at
 # <destination>/<name> in every skills directory a kit in the sandbox declares
