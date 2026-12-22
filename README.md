@@ -173,7 +173,9 @@ skipped, since they start fresh anyway.
 **What a rebuild keeps.** Any rebuild (`-r`, and so `rebuild-open`) saves the old sandbox's
 published ports and the agents' conversations (`~/.claude/projects`, `~/.codex/sessions` and the
 like, never logins or settings) under `~/.local/state/sbx-up/`, and gives them to the new sandbox
-before it attaches. `sbx-up -C claude` (or `all claude`) starts the agent with its `resume:` line
+before it attaches. The conversations are checked by digest before the old sandbox goes; if they
+can't be saved, the rebuild stops and the sandbox stays (`-F` rebuilds anyway and loses them).
+`sbx-up -C claude` (or `all claude`) starts the agent with its `resume:` line
 from `agents/*.ref` (`claude --continue`, `codex resume --last`, `agy --continue`), falling back to a
 new conversation. Running processes can't come along: list servers and scripts as `startup` hooks
 in the project's mixin (see `project-template/.sbx-kits/project/project.yaml`), which sbx runs on
