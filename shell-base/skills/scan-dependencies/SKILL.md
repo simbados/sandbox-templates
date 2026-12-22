@@ -12,6 +12,13 @@ description: >
 
 Verdict per dependency: `ALLOW`, `CAUTION`, `BLOCK` or `NOT COVERED`.
 
+## Private dependencies
+
+Never send private package names to deps.dev or other external services.
+If public status is uncertain, keep checks local. Treat private or unconfirmed
+packages as `NOT COVERED`. Check local provenance and integrity, then ask
+before installing if verification is unavailable.
+
 ## What to scan
 
 Only new or changed **direct** dependencies, at the exact version that will install (for a new
