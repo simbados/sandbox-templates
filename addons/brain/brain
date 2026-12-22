@@ -11,9 +11,16 @@ in the main checkout, and every worktree uses that one.
 
 brain is the only writer of tasks.json. Every write locks .brain/.lock, re-reads, writes a temp
 file and renames it into place. check and ls only read, so they work on a read-only mount.
+
+`brain check PATH` treats PATH as untrusted (a hub checks every project with it): it never runs git
+there, since a project's .git/config can make git start programs, and it reads only regular files
+of capped size, so a FIFO or a huge file can't hang it. Accepted: a project that swaps a folder
+in .brain/ for a symlink while check runs can make it read through that link; only check's error
+text (JSON positions, line numbers) could show anything of what it read.
 Standard library only; the shebang is the system Python, not a project's mise Python.
 """
 import argparse
+import bisect
 import contextlib
 import datetime as dt
 import fcntl
@@ -23,6 +30,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,17 +49,49 @@ DOC_SECTION_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 ARCHIVE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])\.json$")
 ARCHIVE_AFTER = dt.timedelta(hours=48)
 GITIGNORE = "*\n"  # all of .brain/, this file too
+# The largest file brain reads; the hub accepts no more either.
+JSON_MAX = 1 << 20      # 1 MiB per JSON file
+DOC_MAX = 5 << 20       # 5 MiB per docs page
+ARCHIVE_MAX = 16 << 20  # all archive files together (check reads them one at a time)
+ERRORS_PER_FILE = 100   # check reports at most this many problems per file ...
+ERRORS_MAX = 1000       # ... and in all
 
 # External resources in docs. Plain <a href> links are fine; anything the page loads is not.
-EXT = r"""\s*["']?\s*(?:https?:)?//"""
-EXTERNAL = [
-    re.compile(r"""<[^>]*\s(?:src|poster|data|action)\s*=""" + EXT, re.I),
-    re.compile(r"""<[^>]*\ssrcset\s*=\s*["']?[^"'>]*(?:https?:)?//""", re.I),
-    re.compile(r"""<(?:link|image|use|feimage)\b[^>]*\s(?:xlink:)?href\s*=""" + EXT, re.I),
+# Every pattern runs in linear time on hostile pages: no two whitespace runs side by side, and tags
+# are cut out once (TAG) instead of rescanned from every "<".
+EXT = r"""\s*(?:["']\s*)?(?:https?:)?//"""
+TAG = re.compile(r"<[^>]*")
+IN_TAG = re.compile(r"""\s(?:src|poster|data|action)\s*=""" + EXT, re.I)
+SRCSET = re.compile(r"""\ssrcset\s*=\s*["']?""", re.I)
+QUOTE = re.compile(r"""["']""")
+HREF_TAG = re.compile(r"<(?:link|image|use|feimage)\b", re.I)
+HREF = re.compile(r"""\s(?:xlink:)?href\s*=""" + EXT, re.I)
+IN_TEXT = [
     re.compile(r"""url\(""" + EXT, re.I),
-    re.compile(r"""@import\s+(?:url\()?""" + EXT, re.I),
+    re.compile(r"""@import(?:\s*url\(|\s)""" + EXT, re.I),
     re.compile(r"""http-equiv\s*=\s*["']?refresh""", re.I),
 ]
+
+
+def external_starts(text):
+    """Where text loads an external resource: the offset of each tag or CSS rule that does.
+    external_starts('<p>\\n<img src="//x.invalid/a.png">')  =>  [4]
+    """
+    starts = {m.start() for p in IN_TEXT for m in p.finditer(text)}
+    for tag in TAG.finditer(text):
+        body = tag.group()
+        if IN_TAG.search(body) or (HREF_TAG.match(body) and HREF.search(body)):
+            starts.add(tag.start())
+            continue
+        pos = 0
+        while m := SRCSET.search(body, pos):  # srcset: any candidate URL in its value
+            end = QUOTE.search(body, m.end())
+            end = end.start() if end else len(body)
+            if "//" in body[m.end():end]:
+                starts.add(tag.start())
+                break
+            pos = end
+    return sorted(starts)
 
 
 class BrainError(Exception):
@@ -143,10 +183,45 @@ def find_root(start=None):
 
 # ---------------------------------------------------------------- reading and writing
 
+def read_capped(path, limit):
+    """The bytes of path, which must be a regular file (no symlink, FIFO or device) of at most
+    limit bytes. O_NONBLOCK keeps a FIFO from blocking the open; fstat checks what was opened.
+    read_capped(".brain/tasks.json", JSON_MAX)  =>  b'{"schema": 1, ...}'
+    Raises FileNotFoundError when path is missing, OSError for anything else it won't read.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(f"{path} is not a regular file")
+        if info.st_size > limit:
+            raise OSError(f"{path} is larger than {limit} bytes")
+        chunks, size = [], 0
+        while size <= limit:  # the file may grow after fstat
+            chunk = os.read(fd, min(1 << 16, limit + 1 - size))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if size > limit:
+            raise OSError(f"{path} is larger than {limit} bytes")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def parse_json(path):
+    """path's JSON, read with read_capped. Raises FileNotFoundError, OSError or ValueError."""
+    data = read_capped(path, JSON_MAX)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except RecursionError:  # deeply nested lists or objects
+        raise ValueError("nested too deeply")
+
+
 def read_json(path):
     try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
+        return parse_json(path)
     except FileNotFoundError:
         raise BrainError(f"{path} is missing")
     except (OSError, ValueError) as e:
@@ -463,14 +538,34 @@ def git_tracked(root):
     return len([f for f in out.stdout.split(b"\0") if f]) if out.returncode == 0 else 0
 
 
-def check(root, here=None):
+def untrusted_root(path):
+    """The project folder for brain check PATH, found without git: PATH itself, holding a real
+    .brain/ folder. untrusted_root("/projects/shop")  =>  "/projects/shop"
+    """
+    root = os.path.realpath(path)
+    brain = os.path.join(root, ".brain")
+    if os.path.islink(brain):
+        raise BrainError(f"{brain} is a symlink; refusing to use it")
+    if not os.path.isdir(brain):
+        raise BrainError(f"no .brain/ in {root}")
+    return root
+
+
+def check(root, here=None, trusted=True):
     """Every problem in root/.brain/ as {"file", "task", "field", "message"}; [] when all is well.
+    trusted=False (brain check PATH) never runs git in root, so it skips the git tracking check.
     check("/p/shop")  =>  [{"file": ".brain/tasks.json", "task": "t-7f3a", "field": "state",
                             "message": "unknown state 'later'"}]
     """
     errors = []
+    per_file = {}
 
     def err(file, message, task=None, field=None):
+        count = per_file[file] = per_file.get(file, 0) + 1
+        if count > ERRORS_PER_FILE + 1 or len(errors) > ERRORS_MAX:
+            return
+        if count > ERRORS_PER_FILE or len(errors) == ERRORS_MAX:
+            message, task, field = "more problems, not shown", None, None
         errors.append({"file": file, "task": task, "field": field, "message": message})
 
     def symlinks(base):
@@ -492,21 +587,33 @@ def check(root, here=None):
 
     unread = object()
 
-    def load(base, links, rel, missing_ok=False):
+    def load_raw(base, links, rel, missing_ok=False):
+        """rel's bytes, or unread (reported)."""
         if rel in links:
             return unread
         path = os.path.join(base, rel)
-        if not os.path.exists(path):
+        if not os.path.lexists(path):
             if missing_ok:
-                return {"schema": SCHEMA, "tasks": []}
+                return b'{"schema": 1, "tasks": []}'
             err(rel, "is missing")
             return unread
         try:
-            with open(path, encoding="utf-8") as f:
-                return json.load(f)
-        except (OSError, ValueError) as e:
+            return read_capped(path, JSON_MAX)
+        except OSError as e:
             err(rel, f"is not valid JSON: {e}")
             return unread
+
+    def decode(rel, raw, report=True):
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError) as e:
+            if report:
+                err(rel, f"is not valid JSON: {e}")
+            return unread
+
+    def load(base, links, rel, missing_ok=False):
+        raw = load_raw(base, links, rel, missing_ok)
+        return unread if raw is unread else decode(rel, raw)
 
     links = symlinks(root)
     if links is None:
@@ -515,15 +622,14 @@ def check(root, here=None):
     # .brain/ stays out of git, so a branch switch can't take it away or bring in an old copy.
     if ".brain/.gitignore" not in links:
         try:
-            with open(os.path.join(brain, ".gitignore"), "rb") as f:
-                ignore = f.read()
+            ignore = read_capped(os.path.join(brain, ".gitignore"), 1 << 10)
         except OSError:
             ignore = None
         if ignore not in (b"*", b"*\n", b"*\r\n"):  # exactly: git reads " *" or "* " differently
             err(".brain/.gitignore", 'must contain just "*", so git ignores all of .brain/')
     if here and here != root and os.path.lexists(os.path.join(here, ".brain")):
         err(".brain", f"{here}/.brain is an old copy; the real one is {brain}: delete it")
-    for checkout in dict.fromkeys([root, here or root]):  # in a worktree, its branch too
+    for checkout in dict.fromkeys([root, here or root]) if trusted else ():  # worktree: its branch too
         tracked = git_tracked(checkout)
         if tracked:
             where = (f" on the branch of {checkout}" if checkout != root
@@ -544,7 +650,10 @@ def check(root, here=None):
             if not isinstance(project.get("summary"), str):
                 err(".brain/project.json", "must be a string", field="summary")
 
-    files = {".brain/tasks.json": load(root, links, ".brain/tasks.json", missing_ok=True)}
+    # Bytes first (the archive capped in total), parsed one file at a time below: once to collect
+    # the task ids, once to check the file, so a pile of archives can't fill memory.
+    raw = {".brain/tasks.json": load_raw(root, links, ".brain/tasks.json", missing_ok=True)}
+    budget = ARCHIVE_MAX
     archive = os.path.join(brain, "archive")
     if os.path.isdir(archive) and ".brain/archive" not in links:
         try:
@@ -557,27 +666,43 @@ def check(root, here=None):
             if not ARCHIVE_RE.match(name):
                 err(rel, "archive files are named YYYY-MM.json")
             elif rel not in links:
-                files[rel] = load(root, links, rel)
+                with contextlib.suppress(OSError):
+                    if os.lstat(os.path.join(archive, name)).st_size > budget:
+                        err(".brain/archive", f"holds more than {ARCHIVE_MAX >> 20} MiB; "
+                            f"{name} and later files were not read")
+                        break
+                data = raw[rel] = load_raw(root, links, rel)
+                if data is not unread:
+                    budget -= len(data)
 
-    tasks = {}
-    for rel, data in files.items():
+    known = set()
+    for rel in raw:
+        data = decode(rel, raw[rel]) if raw[rel] is not unread else unread
         if data is unread:
-            continue
-        if not isinstance(data, dict):
-            err(rel, "is not an object")
-            continue
-        for key in sorted(set(data) - {"schema", "tasks"}):
-            err(rel, "unknown field", field=key)
-        if data.get("schema") != SCHEMA:
-            err(rel, f"schema must be {SCHEMA}", field="schema")
-        if not isinstance(data.get("tasks"), list):
-            err(rel, "must be a list", field="tasks")
-            continue
-        tasks[rel] = data["tasks"]
-    known = {t.get("id") for ts in tasks.values() for t in ts
-             if isinstance(t, dict) and isinstance(t.get("id"), str)}
+            raw[rel] = unread
+        elif isinstance(data, dict) and isinstance(data.get("tasks"), list):
+            known.update(t["id"] for t in data["tasks"]
+                         if isinstance(t, dict) and isinstance(t.get("id"), str))
+        data = None
 
-    for rel, ts in tasks.items():
+    def task_files():
+        for rel, b in raw.items():
+            if b is unread:
+                continue
+            data = decode(rel, b, report=False)
+            if not isinstance(data, dict):
+                err(rel, "is not an object")
+                continue
+            for key in sorted(set(data) - {"schema", "tasks"}):
+                err(rel, "unknown field", field=key)
+            if data.get("schema") != SCHEMA:
+                err(rel, f"schema must be {SCHEMA}", field="schema")
+            if not isinstance(data.get("tasks"), list):
+                err(rel, "must be a list", field="tasks")
+                continue
+            yield rel, data["tasks"]
+
+    for rel, ts in task_files():
         seen = set()
         for i, t in enumerate(ts):
             if not isinstance(t, dict):
@@ -647,13 +772,13 @@ def check(root, here=None):
                 if rel in links or not name.lower().endswith((".html", ".htm", ".css", ".svg")):
                     continue
                 try:
-                    with open(path, encoding="utf-8", errors="replace") as f:
-                        text = f.read()
+                    text = read_capped(path, DOC_MAX).decode("utf-8", errors="replace")
                 except OSError as e:
                     err(rel, f"cannot be read: {e}")
                     continue
-                starts = sorted({m.start() for p in EXTERNAL for m in p.finditer(text)})
-                for number in sorted({text.count("\n", 0, i) + 1 for i in starts}):
+                newlines = [m.start() for m in re.finditer("\n", text)]
+                lines = {bisect.bisect_left(newlines, i) + 1 for i in external_starts(text)}
+                for number in sorted(lines):
                     err(rel, f"line {number} loads an external resource")
     return errors
 
@@ -663,7 +788,10 @@ def cmd_path(args):
 
 
 def cmd_check(args):
-    errors = check(*find_roots(args.path, walk=not args.path))
+    if args.path:  # someone else's project: no git in it
+        errors = check(untrusted_root(args.path), trusted=False)
+    else:
+        errors = check(*find_roots())
     if args.json:
         print(json.dumps({"ok": not errors, "errors": errors}, indent=2))
     elif errors:
@@ -715,6 +843,8 @@ def main(argv=None):
     s.add_argument("path", nargs="?", help="the project folder (default: found from here)")
     s.set_defaults(run=cmd_check)
     args = p.parse_args(argv)
+    with contextlib.suppress(AttributeError, ValueError):  # file names that aren't UTF-8
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return args.run(args) or 0
     except BrainError as e:
