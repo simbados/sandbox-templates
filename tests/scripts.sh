@@ -28,7 +28,28 @@ if [[ $1 == ls ]]; then
   else
     echo '[]'
   fi
-else echo "$*" >> "$HOME/calls"; fi
+else
+  echo "$*" >> "$HOME/calls"
+  # PORTS_JSON: what port ls prints. HISTORY: what exec prints when saving (base64), followed by
+  # its digest like the sandbox does; RAW_HISTORY: printed as it is (a cut transfer); FAIL_EXEC:
+  # exec fails. A restoring exec (-i) records its stdin.
+  case "$1 $2" in
+    "port ls") echo "${PORTS_JSON:-[]}" ;;
+    "exec "*)
+      [[ -z ${FAIL_EXEC:-} ]] || exit 1
+      # REAL_HOME: run the sh -c script for real, with REAL_HOME as the agent's home.
+      if [[ -n ${REAL_HOME:-} ]]; then
+        while [[ $1 != sh ]]; do shift; done
+        script=${3//\/home\/agent/$REAL_HOME}
+        exec sh -c "$script" "${@:4}"
+      fi
+      if [[ " $* " == *" -i "* ]]; then cat > "$HOME/restored"
+      elif [[ -n ${RAW_HISTORY:-} ]]; then echo "$RAW_HISTORY"
+      elif [[ -n ${HISTORY:-} ]]; then
+        echo "$HISTORY"; echo "sha256:$(echo "$HISTORY" | sha256sum | cut -d' ' -f1)"
+      else exit 3; fi ;;
+  esac
+fi
 STUB
 cat > "$tmp/bin/chflags" <<'STUB'
 #!/usr/bin/env bash
@@ -242,6 +263,193 @@ test "$(recorded_mounts hub-shell)" = "-m $p/notes:ro -m $p/lib:rw "
 eval "set -- $(recorded_mounts hub-shell)"
 test "$#" = 4 && test "$2" = "$p/notes:ro" && test "$4" = "$p/lib:rw"
 test -z "$(recorded_mounts none-shell)"
+# A rebuild saves the old sandbox's ports and conversations and gives them to the new one.
+source <(sed -n '/^port_specs() {/,/^}/p' bin/sbx-up)
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]')" = 127.0.0.1:8080:3000/tcp4
+test "$(port_specs <<<'{"ports":[{"hostPort":"9000","containerPort":"80"}]}')" = 9000:80/tcp4
+test "$(port_specs <<<'["127.0.0.1:8080->3000/tcp4","[::1]:5173->5173/tcp6"]')" = $'127.0.0.1:8080:3000/tcp4\n[::1]:5173:5173/tcp6'
+# One line per entry; "-" for one that can't be published again as it was.
+test "$(port_specs <<<'[{"host_port":"8080; rm -rf /","sandbox_port":1}]')" = -
+test -z "$(port_specs <<<'[]')"
+! port_specs <<<'{"weird":true}' >/dev/null && ! port_specs <<<'"x"' >/dev/null
+# sbx's real output (sbx port ls --json), and inactive ports whose host port sbx picks.
+test "$(port_specs <<<'[{"host_ip": "127.0.0.1", "host_port": 8000, "sandbox_port": 8000, "protocol": "tcp4"}]')" = 127.0.0.1:8000:8000/tcp4
+test "$(port_specs <<<'[{"host_ip":null,"host_port":null,"sandbox_port":5173,"protocol":"tcp4"},{"host_ip":"","host_port":0,"sandbox_port":9000,"protocol":"udp"}]')" = $'5173/tcp4\n9000/udp'
+# Loopback stays loopback: the family is kept through the protocol (no address = loopback).
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8000}]')" = 8000/tcp4
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8000,"protocol":"tcp"}]')" = 8000/tcp4
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":53,"protocol":"udp"}]')" = 53/udp4
+test "$(port_specs <<<'[{"host_ip":"::1","host_port":null,"sandbox_port":8000}]')" = 8000/tcp6
+test "$(port_specs <<<'[{"host_ip":"[::1]","host_port":null,"sandbox_port":8000,"protocol":"tcp"}]')" = 8000/tcp6
+# Any other address without a host port can't be written as a spec: never widened to loopback-any.
+test "$(port_specs <<<'[{"host_ip":"0.0.0.0","host_port":null,"sandbox_port":8000,"protocol":"tcp4"}]')" = -
+test "$(port_specs <<<'[{"host_ip":"192.168.1.5","host_port":null,"sandbox_port":8000}]')" = -
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8000,"protocol":"tcp6"}]')" = -
+test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8000,"protocol":"tcp4"}]')" = -  # no sandbox port
+test "$(port_specs <<<'[{"host_port":8080,"sandbox_port":3000},{"what":1}]')" = $'8080:3000/tcp4\n-'
+# The sbx calls, one line each (the sh -c scripts span several lines).
+calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | cut -d' ' -f1-4; }
+mkdir -p "$tmp/keep"
+keep=$(cd -P "$tmp/keep" && pwd)
+export EXISTING="keep-claude=$keep"
+: > "$tmp/calls"; rm -f "$tmp/restored"
+PORTS_JSON='[{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]' HISTORY=aGlzdG9yeQ== \
+  bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"
+test "$(calls)" = "port ls keep-claude --json
+exec --no-progress -u 1000
+rm -f keep-claude
+create --name keep-claude --kit
+exec --no-progress -i -u
+port publish keep-claude 127.0.0.1:8080:3000/tcp4
+run --name keep-claude --"
+grep -qx 'run --name keep-claude -- -lc claude --permission-mode auto' "$tmp/calls"
+test "$(head -n 1 "$tmp/restored")" = aGlzdG9yeQ==
+grep -q '^sha256:[0-9a-f]\{64\}$' "$tmp/restored"
+# The real archive scripts: save from one home, rebuild, restore into an emptied one; logins stay out.
+agent_home="$tmp/agent-home"
+mkdir -p "$agent_home/.claude/projects/-w" "$agent_home/.codex/sessions/2026" "$agent_home/.gemini/antigravity-cli/conversations"
+head -c 20000 /dev/urandom > "$agent_home/.claude/projects/-w/s.jsonl"
+echo codex > "$agent_home/.codex/sessions/2026/r.jsonl"
+echo agy > "$agent_home/.gemini/antigravity-cli/conversations/c.pb"
+echo secret > "$agent_home/.claude/.credentials.json"; echo secret > "$agent_home/.codex/auth.json"
+cp -R "$agent_home" "$tmp/agent-home.orig"
+: > "$tmp/calls"
+REAL_HOME="$agent_home" bin/sbx-up -y -b claude "$keep" 2>"$tmp/error2"
+grep -q "saved the agents' conversations" "$tmp/error2"
+test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude"  # restored, so gone
+rm -rf "$agent_home"; mkdir -p "$agent_home"
+REAL_HOME="$agent_home" bash -c 'source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^restore_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p; /^run() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=
+  mkdir -p "$1.src"; cp -R "$2/." "$1.src/"; REAL_HOME="$1.src" save_sandbox keep-claude "$3" && restore_sandbox keep-claude "$3"' _ "$agent_home" "$tmp/agent-home.orig" "$keep" 2>"$tmp/error2"
+cmp "$agent_home/.claude/projects/-w/s.jsonl" "$tmp/agent-home.orig/.claude/projects/-w/s.jsonl"
+cmp "$agent_home/.codex/sessions/2026/r.jsonl" "$tmp/agent-home.orig/.codex/sessions/2026/r.jsonl"
+cmp "$agent_home/.gemini/antigravity-cli/conversations/c.pb" "$tmp/agent-home.orig/.gemini/antigravity-cli/conversations/c.pb"
+test ! -e "$agent_home/.claude/.credentials.json" && test ! -e "$agent_home/.codex/auth.json"
+# A restore whose copy was changed on the way is refused inside the sandbox and kept.
+REAL_HOME="$tmp/agent-home.orig" bash -c 'source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p; /^run() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
+rfile="$XDG_STATE_HOME/sbx-up/restore/keep-claude/history"
+sed -i '1s/$/AAAA/' "$rfile"  # still valid base64, digest no longer matches
+rm -rf "$agent_home"; mkdir -p "$agent_home"
+unset EXISTING
+REAL_HOME="$agent_home" bin/sbx-up -y claude "$keep" 2>"$tmp/error2"
+grep -q 'cannot restore' "$tmp/error2"
+test -z "$(ls -A "$agent_home")" && test -s "$rfile"
+rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude" "$agent_home" "$tmp/agent-home.orig"
+export EXISTING="keep-claude=$keep"
+# Conversations that can't be saved, or arrive cut or empty, keep the sandbox; -F rebuilds anyway.
+for bad in FAIL_EXEC=1 RAW_HISTORY=aGlzdG9y RAW_HISTORY=$'aGk=\nsha256:0000000000000000000000000000000000000000000000000000000000000000'; do
+  : > "$tmp/calls"
+  if env "$bad" bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt despite $bad" >&2; exit 1; fi
+  grep -q 'cannot save the agents.* stays as it is' "$tmp/error2"
+  if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed despite $bad" >&2; exit 1; fi
+  test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude/history.new"
+done
+: > "$tmp/calls"
+FAIL_EXEC=1 bin/sbx-up -y -F -r claude "$keep" 2>"$tmp/error2"
+grep -q -- '-F: they go with the sandbox' "$tmp/error2"
+grep -q '^rm -f keep-claude$' "$tmp/calls"
+rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+grep -q 'saved published ports 127.0.0.1:8080:3000/tcp4' "$tmp/error"
+# The history paths go to the sandbox as arguments; logins never.
+grep -q '.claude/projects .claude/history.jsonl' "$tmp/calls"
+if grep -qE 'credentials|auth.json' "$tmp/calls"; then echo "login files copied" >&2; exit 1; fi
+# -b stops after the restore; nothing saved means no exec -i and no publish.
+: > "$tmp/calls"
+bin/sbx-up -y -b claude "$keep" 2>/dev/null
+calls | tail -n 1 | grep -q '^create --name keep-claude '
+if grep -qE '^(run|port publish)|^exec .* -i ' "$tmp/calls"; then echo "-b attached or restored" >&2; exit 1; fi
+# Saved conversations are for the user's eyes only.
+rdir="$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+: > "$tmp/calls"
+HISTORY=aGk= bin/sbx-up -y -b claude "$keep" 2>/dev/null  # all restored: the folder goes
+test ! -e "$rdir"
+# A failed restore keeps the saved file, and the next start of a new sandbox picks it up.
+unset EXISTING
+HISTORY=aGk= bash -c 'source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p; /^run() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
+test "$(stat -c %a "$rdir" 2>/dev/null || stat -f %Lp "$rdir")" = 700
+test "$(stat -c %a "$rdir/history" 2>/dev/null || stat -f %Lp "$rdir/history")" = 600
+test "$(cat "$rdir/project")" = "$keep"
+: > "$tmp/calls"
+FAIL_EXEC=1 bin/sbx-up -y claude "$keep" 2>"$tmp/error"
+grep -q 'cannot restore' "$tmp/error"
+test -s "$rdir/history"
+grep -q '^create --name keep-claude ' "$tmp/calls"
+grep -q '^run --name keep-claude ' "$tmp/calls"
+# Another project with the same folder name doesn't get them.
+mkdir -p "$tmp/other/keep"
+other=$(cd -P "$tmp/other/keep" && pwd)
+: > "$tmp/calls"
+bin/sbx-up -y claude "$other" 2>"$tmp/error"
+grep -q "belong to $keep, not $other; left alone" "$tmp/error"
+if grep -q '^exec .* -i ' "$tmp/calls"; then echo "restored into another project" >&2; exit 1; fi
+test -s "$rdir/history"
+# The next rebuild moves the pending ones aside instead of overwriting them.
+export EXISTING="keep-claude=$keep"
+HISTORY=bmV3 bin/sbx-up -y -b claude "$keep" 2>"$tmp/error"
+grep -q 'never restored; moved to' "$tmp/error"
+ls -d "$rdir".* >/dev/null
+rm -rf "$rdir" "$rdir".*
+# Unreadable port ls output is kept for the user, the rebuild goes on.
+export EXISTING="keep-claude=$keep"
+: > "$tmp/calls"
+PORTS_JSON='{"weird":true}' bin/sbx-up -y -b claude "$keep" 2>"$tmp/error"
+grep -q 'cannot read sbx port ls --json' "$tmp/error"
+test -s "$XDG_STATE_HOME/sbx-up/restore/keep-claude/ports.unread"
+grep -q '^create --name keep-claude ' "$tmp/calls"
+# A list with one port that can't come back: the others are saved, that one is reported and kept.
+rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+: > "$tmp/calls"
+PORTS_JSON='[{"host_ip":"127.0.0.1","host_port":8000,"sandbox_port":8000,"protocol":"tcp4"},{"host_ip":"0.0.0.0","host_port":null,"sandbox_port":9000,"protocol":"tcp4"}]' \
+  bin/sbx-up -y -b claude "$keep" 2>"$tmp/error"
+grep -q "1 published port(s) can't be published again" "$tmp/error"
+grep -q '^port publish keep-claude 127.0.0.1:8000:8000/tcp4$' "$tmp/calls"
+grep -q '0.0.0.0' "$XDG_STATE_HOME/sbx-up/restore/keep-claude/ports.unread"
+rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+# A save step that fails (here the final rename) stops before the removal; -F goes on.
+real_mv=$(command -v mv)
+cat > "$tmp/bin/mv" <<STUB
+#!/usr/bin/env bash
+[[ -n \${FAIL_MV:-} && "\${@: -1}" == */"\$FAIL_MV" ]] && exit 1
+exec "$real_mv" "\$@"
+STUB
+chmod +x "$tmp/bin/mv"
+: > "$tmp/calls"
+if FAIL_MV=history HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"; then echo "rebuilt after a failed rename" >&2; exit 1; fi
+grep -q 'cannot keep the saved conversations' "$tmp/error"
+if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed after a failed rename" >&2; exit 1; fi
+# Moving an earlier leftover aside fails the same way.
+mkdir -p "$XDG_STATE_HOME/sbx-up/restore/keep-claude"; echo aGk= > "$XDG_STATE_HOME/sbx-up/restore/keep-claude/history"
+: > "$tmp/calls"
+cat > "$tmp/bin/mv" <<STUB
+#!/usr/bin/env bash
+[[ -n \${FAIL_MV:-} && "\${@: -1}" == *"\$FAIL_MV"* ]] && exit 1
+exec "$real_mv" "\$@"
+STUB
+if FAIL_MV=keep-claude. HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"; then echo "rebuilt after a failed set-aside" >&2; exit 1; fi
+grep -q 'cannot move .* aside' "$tmp/error"
+if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed after a failed set-aside" >&2; exit 1; fi
+rm -f "$tmp/bin/mv"; rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+# A fresh sealed start saves nothing, and moves what a kept one left pending aside.
+sdir="$XDG_STATE_HOME/sbx-up/restore/sealed-claude"
+mkdir -p "$sdir"; echo aGk= > "$sdir/history"; echo "$XDG_CACHE_HOME/sbx-up/sealed-claude" > "$sdir/project"
+export EXISTING="sealed-claude=$XDG_CACHE_HOME/sbx-up/sealed-claude"
+: > "$tmp/calls"
+bin/sbx-up -y sealed claude 2>/dev/null
+if grep -qE '^(port|exec)' "$tmp/calls"; then echo "sealed saved state" >&2; exit 1; fi
+test ! -e "$sdir" && ls -d "$sdir".* >/dev/null
+rm -rf "$sdir".*
+unset EXISTING
+# -C starts the agent's resume: line (shell has none); all_agent knows it on the next rebuild.
+: > "$tmp/calls"
+bin/sbx-up -y -C claude "$tmp/fresh"
+grep -q -- '-- -lc claude --continue --permission-mode auto || claude --permission-mode auto$' "$tmp/calls"
+: > "$tmp/calls"
+bin/sbx-up -y -C shell "$tmp/fresh"
+grep -q -- ' -- -l$' "$tmp/calls"
+REPO=$root
+source <(sed -n '/^agent_launch() {/,/^}/p; /^agent_resume() {/,/^}/p; /^agent_names() {/,/^}/p; /^flavor_agents() {/,/^}/p; /^is_flavor() {/,/^}/p; /^all_agent() {/,/^}/p' bin/sbx-up)
+test "$(all_agent all 'sbx run --name shop-all -- -lc claude --continue --permission-mode auto || claude --permission-mode auto')" = ' claude'
+test "$(all_agent all 'sbx run --name shop-all -- -lc codex')" = ' codex'
 # The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
 printf 'n\n' | python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
   bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" > "$tmp/prompt" 2>&1 || true

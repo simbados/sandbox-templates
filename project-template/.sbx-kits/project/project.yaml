@@ -32,6 +32,14 @@ capabilities:
   #         description: psql for the integration tests
   #       - command: mise use --global go@1.25.1
   #         user: "1000"
+  #     # Startup hooks run on every boot (create, restart, rebuild), as the agent user by default.
+  #     # background: true detaches, so a dev server keeps running and comes back after a rebuild.
+  #     # A hook sees only the env vars it lists; WORKSPACE_DIR is the project. Make it safe to
+  #     # run twice.
+  #     startup:
+  #       - command: cd "$WORKSPACE_DIR" && exec npm run dev >/tmp/dev-server.log 2>&1
+  #         background: true
+  #         env: [WORKSPACE_DIR]
   #     files:
   #       - path: /home/agent/.config/example/config.toml
   #         content: |
