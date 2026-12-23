@@ -631,6 +631,30 @@ class BrainTest(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn("holds more than 16 MiB", notes[0]["message"])
 
+    def test_writes_never_exceed_what_brain_reads(self):
+        self.run_brain("init")
+        note = "n" * 1000
+        tasks = []
+        while len(json.dumps({"schema": 1, "tasks": tasks}, indent=2)) < (1 << 20) - 1500:
+            tasks.append(self.task(f"t-{len(tasks):04x}", note=note))
+        self.write_tasks(tasks)
+        before = open(os.path.join(self.root, ".brain", "tasks.json"), "rb").read()
+        out = self.run_brain("add", "one more", "--note", note * 2, check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("would be larger than 1 MiB", out.stderr)
+        self.assertEqual(open(os.path.join(self.root, ".brain", "tasks.json"), "rb").read(), before)
+        self.run_brain("ls")  # still readable
+        # archives too: moving old done tasks into a full month refuses, and changes nothing
+        done = [self.task(f"t-a{i:03x}", "done", done="2026-11-01T10:00Z", note=note)
+                for i in range(1000)]
+        self.write_tasks(done[:850], "archive/2026-11.json")
+        self.write_tasks(done[850:])
+        out = self.run_brain("add", "x", check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("2026-11.json would be larger", out.stderr)
+        self.assertEqual(len(self.tasks()), 150)
+        self.run_brain("ls")
+
     def test_sizes_at_the_limit_are_fine(self):
         self.run_brain("init")
         page = os.path.join(self.root, ".brain", "docs", "big.html")

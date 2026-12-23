@@ -229,13 +229,17 @@ def read_json(path):
 
 
 def write_json(path, data):
-    """Writes data to path atomically: a temp file in the same folder, then os.replace."""
+    """Writes data to path atomically: a temp file in the same folder, then os.replace. Refuses
+    to write more than brain reads back (JSON_MAX), so a write can't lock brain out of its files."""
+    text = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    if len(text) > JSON_MAX:
+        raise BrainError(f"{path} would be larger than {JSON_MAX >> 20} MiB, which brain can't "
+                         "read back; nothing was changed (shorten notes or finish old tasks)")
     folder = os.path.dirname(path)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-            f.write("\n")
+        with os.fdopen(fd, "wb") as f:
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o644)
