@@ -48,7 +48,7 @@ function __sbx_pick
     set -l preferred (__sbx_all)
     set -l listing (sbx ls --json | string collect)
     test $pipestatus[1] -eq 0; or return 1
-    set -l names (echo "$listing" | jq -r --arg dir "$dir" '.[] | select(.workspaces[0] == $dir) | .name')
+    set -l names (echo "$listing" | jq -r --arg dir "$dir" '.[] | select(.workspaces[0] == $dir and (.name | startswith("work--") | not)) | .name')
     or return 1
     if contains -- "$preferred" $names
         echo $preferred

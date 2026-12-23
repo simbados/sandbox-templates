@@ -2,7 +2,7 @@
 # Run from the repository root with bash tests/scripts.sh.
 set -euo pipefail
 
-for script in shell-base/config/{compact-guidance,guidance-login.sh} bin/* scripts/*.sh .github/scripts/*.sh shell-base/config/git/gh-push-verified tests/*.sh; do
+for script in lib/sandbox.sh personal/config/{install-personal,compact-guidance,guidance-login.sh} bin/* scripts/*.sh .github/scripts/*.sh personal/config/git/gh-push-verified tests/*.sh; do
   bash -n "$script"
 done
 
@@ -13,7 +13,7 @@ export HOME=$tmp XDG_STATE_HOME=$tmp/state XDG_CONFIG_HOME=$tmp/config XDG_CACHE
 export PATH="$tmp/bin:$PATH"
 # Exercise both injected files without changing the running sandbox.
 (
-  helper=shell-base/config/compact-guidance
+  helper=personal/config/compact-guidance
   export HOME=$tmp/guidance
   mkdir -p "$HOME"/{.claude,.codex}
   bash "$helper"
@@ -112,6 +112,54 @@ cat > "$tmp/bin/chflags" <<'STUB'
 echo "$*" >> "$HOME/flags"
 STUB
 chmod +x "$tmp/bin/"*
+# The exported launcher has only the shared base, official agents and shared code.
+(
+  out="$tmp/work kit"
+  scripts/export-work.sh "$out"
+  test ! -e "$out/personal"
+  test ! -e "$out/addons"
+  test ! -e "$out/.git"
+  if grep -rE 'simbados|gh-push-verified|compact-guidance|scan-dependencies|\.claude/AGENTS' "$out"; then exit 1; fi
+  work="$out/bin/sbx-work"
+  project="$tmp/work app"
+  mkdir -p "$project/.sbx-kits/custom" "$XDG_CONFIG_HOME/sbx-up" "$XDG_STATE_HOME/sbx-up/restore/work--work-app-all"
+  touch "$project/.sbx-kits/custom/custom.yaml" "$XDG_STATE_HOME/sbx-up/restore/work--work-app-all/history"
+  echo '* orch brain' > "$XDG_CONFIG_HOME/sbx-up/addons"
+  bin/sbx-up -y all "$project"
+  grep -q -- "--kit $root/personal --kit $root/addons/orch --kit $root/addons/brain" "$tmp/calls"
+  grep -q -- "--env-file $root/personal/session.env" "$tmp/calls"
+  : > "$tmp/calls"
+  mkdir -p "$tmp/parent/home"
+  ln -s "$tmp/parent/home" "$tmp/alias"
+  for dir in "$tmp/parent" "$tmp/alias" "$tmp/parent/home"; do
+    if HOME="$tmp/alias" "$work" -n shell "$dir" 2>"$tmp/error"; then exit 1; fi
+    grep -q 'Refusing workspace' "$tmp/error"
+  done
+  export SBX_TEMPLATES_DIR=$root
+  "$work" -y all "$project"
+  grep -q "^create --skills=off --name work--work-app-all --kit sbx/antigravity-mixin:.* --kit sbx/claude-mixin:.* --kit sbx/codex-mixin:.* $out/shell-base $project$" "$tmp/calls"
+  grep -qx 'run --name work--work-app-all -- -l' "$tmp/calls"
+  test "$(wc -l < "$tmp/calls")" -eq 2
+  if grep -E 'personal|addons|sbx-kits|exec|port ' "$tmp/calls"; then exit 1; fi
+  "$work" -y -p shell "$project"
+  grep -q "^create --skills=off --name work--kits--work-app-shell --kit $project/.sbx-kits/custom " "$tmp/calls"
+  : > "$tmp/calls"
+  EXISTING="work--work-app-all=$project" "$work" -y all "$project"
+  test "$(cat "$tmp/calls")" = 'run --name work--work-app-all -- -l'
+  EXISTING="work--work-app-all=$project" "$work" -y -r all "$project"
+  grep -qx 'rm -f work--work-app-all' "$tmp/calls"
+  if grep -E 'exec|port |addons|personal' "$tmp/calls"; then exit 1; fi
+  : > "$tmp/calls"
+  if EXISTING="work--work-app-all=$tmp" "$work" -y -r all "$project" 2>/dev/null; then exit 1; fi
+  if "$work" -y all +brain 2>/dev/null; then exit 1; fi
+  "$work" -n codex "$project" | grep -q 'sbx run --name work--work-app-codex -- -lc codex'
+  test ! -s "$tmp/calls"
+  echo 'sbx/other-mixin:1@sha256:abc' > "$out/agents/codex.ref"
+  if "$work" -y all "$project" 2>/dev/null; then exit 1; fi
+  test ! -s "$tmp/calls"
+  rm "$XDG_CONFIG_HOME/sbx-up/addons"
+)
+
 
 # Failing cases must never launch a session or remove a sandbox.
 #   refuse -r shell "$tmp/b/shop"
@@ -204,6 +252,7 @@ mkdir -p "$tmp/p"/{notes,lib,hub/sub,hub2,wrepo/.git/hooks,deep/x/.git,"a,b","a 
 ln -s notes "$tmp/p/link"
 ln -s "$root/shell-base" "$tmp/p/outer/tpl/shell-base"
 ln -s "$root/agents" "$tmp/p/outer/tpl/agents"
+ln -s "$root/personal" "$tmp/p/outer/tpl/personal"
 p=$(cd -P "$tmp/p" && pwd)
 : > "$tmp/calls"
 bin/sbx-up -y -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub"
@@ -214,7 +263,7 @@ bin/sbx-up -y -m "$tmp/p/notes" shell "$tmp/p/hub2"
 test -s "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
 : > "$tmp/calls"
 bin/sbx-up -y shell "$tmp/p/hub2"
-grep -q "^run --name hub2-shell --kit [^ ]* $root/shell-base $p/hub2 -- -l$\\|^run --name hub2-shell $root/shell-base $p/hub2 -- -l$" "$tmp/calls"
+grep -qx "run --name hub2-shell --kit $root/personal --env-file $root/personal/session.env $root/shell-base $p/hub2 -- -l" "$tmp/calls"
 test ! -e "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
 # Refusals, each before anything runs.
 for case in "$tmp/p/nope:not a directory" "$tmp/p/link:symlink" "$tmp/p/a,b:contains" \
@@ -272,11 +321,10 @@ refuse -m "$tmp/p/lib/backup.git/hooks:rw" shell "$tmp/p/hub2"
 grep -q 'inside a git repository' "$tmp/error"
 rm -rf "$tmp/p/lib/backup.git"
 # inside compares folders, not strings: another spelling of the same folder still counts.
-source <(sed -n '/^inside() {/,/^}/p' bin/sbx-up)
+source lib/sandbox.sh
 inside "$tmp/p/hub/sub" "$tmp/p/./hub"
 ! inside "$tmp/p/notes" "$tmp/p/hub"
 ! inside relative/path "$tmp/p"
-source <(sed -n '/^contains() {/,/^}/p' bin/sbx-up)
 contains "$tmp/p" "$tmp/p/hub/sub"
 # A folder named head next to a mount is no repo; a HEAD file in an unreadable parent still is.
 mkdir -p "$tmp/p/head" "$tmp/p/open/inner"
@@ -374,14 +422,14 @@ REAL_HOME="$agent_home" bin/sbx-up -y -b claude "$keep" 2>"$tmp/error2"
 grep -q "saved the agents' conversations" "$tmp/error2"
 test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude"  # restored, so gone
 rm -rf "$agent_home"; mkdir -p "$agent_home"
-REAL_HOME="$agent_home" bash -c 'source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^restore_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p; /^run() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=
+REAL_HOME="$agent_home" bash -c 'source lib/sandbox.sh; source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^restore_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=
   mkdir -p "$1.src"; cp -R "$2/." "$1.src/"; REAL_HOME="$1.src" save_sandbox keep-claude "$3" && restore_sandbox keep-claude "$3"' _ "$agent_home" "$tmp/agent-home.orig" "$keep" 2>"$tmp/error2"
 cmp "$agent_home/.claude/projects/-w/s.jsonl" "$tmp/agent-home.orig/.claude/projects/-w/s.jsonl"
 cmp "$agent_home/.codex/sessions/2026/r.jsonl" "$tmp/agent-home.orig/.codex/sessions/2026/r.jsonl"
 cmp "$agent_home/.gemini/antigravity-cli/conversations/c.pb" "$tmp/agent-home.orig/.gemini/antigravity-cli/conversations/c.pb"
 test ! -e "$agent_home/.claude/.credentials.json" && test ! -e "$agent_home/.codex/auth.json"
 # A restore whose copy was changed on the way is refused inside the sandbox and kept.
-REAL_HOME="$tmp/agent-home.orig" bash -c 'source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p; /^run() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
+REAL_HOME="$tmp/agent-home.orig" bash -c 'source lib/sandbox.sh; source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
 rfile="$XDG_STATE_HOME/sbx-up/restore/keep-claude/history"
 sed -i '1s/$/AAAA/' "$rfile"  # still valid base64, digest no longer matches
 rm -rf "$agent_home"; mkdir -p "$agent_home"
@@ -421,7 +469,7 @@ HISTORY=aGk= bin/sbx-up -y -b claude "$keep" 2>/dev/null  # all restored: the fo
 test ! -e "$rdir"
 # A failed restore keeps the saved file, and the next start of a new sandbox picks it up.
 unset EXISTING
-HISTORY=aGk= bash -c 'source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p; /^run() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
+HISTORY=aGk= bash -c 'source lib/sandbox.sh; source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
 test "$(stat -c %a "$rdir" 2>/dev/null || stat -f %Lp "$rdir")" = 700
 test "$(stat -c %a "$rdir/history" 2>/dev/null || stat -f %Lp "$rdir/history")" = 600
 test "$(cat "$rdir/project")" = "$keep"
@@ -503,7 +551,7 @@ grep -q -- '-- -lc claude --continue --permission-mode auto || claude --permissi
 bin/sbx-up -y -C shell "$tmp/fresh"
 grep -q -- ' -- -l$' "$tmp/calls"
 REPO=$root
-source <(sed -n '/^agent_launch() {/,/^}/p; /^agent_resume() {/,/^}/p; /^agent_names() {/,/^}/p; /^flavor_agents() {/,/^}/p; /^is_flavor() {/,/^}/p; /^all_agent() {/,/^}/p' bin/sbx-up)
+source <(sed -n '/^agent_resume() {/,/^}/p; /^all_agent() {/,/^}/p' bin/sbx-up)
 test "$(all_agent all 'sbx run --name shop-all -- -lc claude --continue --permission-mode auto || claude --permission-mode auto')" = ' claude'
 test "$(all_agent all 'sbx run --name shop-all -- -lc codex')" = ' codex'
 # The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
@@ -574,7 +622,7 @@ case "$2" in
 esac
 STUB
 cd sub
-GIT_ALLOW_PROTOCOL=file bash "$root/shell-base/config/git/gh-push-verified" --base HEAD~1 -m test > "$tmp/output" 2>&1
+GIT_ALLOW_PROTOCOL=file bash "$root/personal/config/git/gh-push-verified" --base HEAD~1 -m test > "$tmp/output" 2>&1
 jq -e '.tree[0].mode == "100755" and .tree[0].path == "sub/tool"' "$tmp/tree" >/dev/null
 grep -q 'did not sync' "$tmp/output"
 if grep -q 'git reset' "$tmp/output"; then exit 1; fi

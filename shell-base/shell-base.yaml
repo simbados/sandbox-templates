@@ -8,11 +8,10 @@
 # project needs. Project-specific hosts belong in a project mixin (--kit), not here.
 schemaVersion: "3"
 kind: workload
-displayName: Shell base (simbados)
+displayName: Hardened shell
 description: >-
   Debian shell sandbox on Docker's hardened sbx/shell with Docker, fish, mise (node, helix),
-  supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo, and the shared agent guidance.
-sourceUrl: https://github.com/simbados/sandbox-templates
+  supply-chain presets for npm/pnpm/yarn/bun, uv/pip and cargo.
 
 # What this workload offers mixins that declare `requires:` (sbx refuses a kit set where a
 # requirement has no provider). sbx/shell declares these in its own descriptor, but a kit built
@@ -29,25 +28,6 @@ provides:
 
 capabilities:
   - type: com.docker.sandbox/sbx@1
-
-  - type: com.docker.sandbox/lifecycle@1
-    config:
-      startup:
-        - command: HOME=/home/agent /usr/local/bin/compact-guidance || echo "Could not shorten sbx guidance" >&2
-          user: "1000"
-
-  # Agent skills bundled in the image (shell-base/skills/, copied by shell-base.dockerfile), one entry
-  # per skill directory. sbx (0.48.0+) exposes each at <destination>/<name> in every skills
-  # directory a kit in the sandbox declares; claude-mixin declares /home/agent/.claude/skills,
-  # codex-mixin /home/agent/.agents/skills.
-  # Optional, because a plain shell sandbox declares no skills directory and would otherwise
-  # refuse to start. sbx never overwrites a skill of the same name from the host's sbx skills
-  # store: the bundled one is then skipped without an error, so don't keep copies of these
-  # skills there.
-  - type: com.docker.sandbox/agent-skill@1
-    optional: true
-    config:
-      path: /usr/share/shell-base/skills/scan-dependencies
 
   - type: com.docker.sandbox/network-policy@1
     config:
@@ -76,8 +56,6 @@ capabilities:
           - fulcio.sigstore.dev:443
           - rekor.sigstore.dev:443
           - tuf-repo-cdn.sigstore.dev:443
-          # dependency safety scans (scan-dependencies skill)
-          - api.deps.dev
           # Docker docs: sbx release notes and CLI reference
           - docs.docker.com
           # Docker Hub for the in-sandbox Docker engine

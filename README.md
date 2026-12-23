@@ -4,7 +4,33 @@ Docker Sandboxes (`sbx`) bases for a shell and coding agents (Claude Code, Antig
 `sbx-up`, which builds a project's sandbox from them. Run it on the Mac, in a project folder.
 Full details: `sbx-up -h`.
 
-## Commands
+## Work sandboxes
+
+Run `bin/sbx-work` directly or export a standalone copy from this checkout on the Mac.
+The export needs a new directory. Keep it outside mounted workspaces.
+
+```fish
+scripts/export-work.sh ~/work-tools
+fish_add_path ~/work-tools/bin
+cd ~/projects/shop
+sbx-work -n all           # preview the kits, project and locks
+sbx-work codex            # also shell, claude, antigravity or all
+sbx-work -p shell         # opt into this project's .sbx-kits/ in a separate sandbox
+sbx-work -r codex         # discard this sandbox and recreate it
+sbx-work unlock           # release the same macOS file locks as sbx-up
+```
+
+Both launchers share package hardening, tools, Claude artifact restrictions and the base network
+allowlist. Only `sbx-up` adds personal Git and editor settings, agent rules, skills and add-ons.
+Work disables Docker's shared skills store on creation. Reserve `work--` names for this launcher.
+It reuses the matching workspace and flavor. Rebuilding loses history, ports and scoped secrets.
+Personal shortcuts skip work sessions. Copy the updated shortcuts again if already installed.
+
+The launcher cannot isolate Docker's global credentials, policies, agent accounts or synced
+skills. Use a work account and work-approved host settings. The mounted project remains visible,
+including its own instructions. Only use `-p` with trusted kits, which can run install commands.
+
+## Personal commands
 
 ```bash
 sbx-up shell                 # bash, with the project's .sbx-kits/
@@ -79,7 +105,8 @@ Claude Code and Codex get them; agy gets only the skill text (its hook format is
 
 | Path | What |
 |---|---|
-| `shell-base/` | base kit: Debian, Docker, fish, mise, hardened package managers, agent guidance, skills, allow list |
+| `shell-base/` | base kit: Debian, Docker, fish, mise, hardened package managers, allow list |
+| `personal/` | sbx-up mixin for Git, Helix, agent guidance and skills |
 | `agents/*.ref` | agent mixins (pinned), `launch:` and `resume:` commands |
 | `addons/` | optional mixins (orch, brain) |
 | `project-template/` | starting `.sbx-kits/` ([README](project-template/README.md)) |
@@ -97,8 +124,8 @@ Changing the base: edit `shell-base/` directly; after `mise.toml` changes, run
 
 ## Agent guidance
 
-At startup, `shell-base` saves Docker's guidance beside each agent's instructions as
+At startup, the personal mixin saves Docker's guidance beside each agent's instructions as
 `~/.codex/sbx-guidance.md` or `~/.claude/sbx-guidance.md`. Antigravity shares Codex's file.
 A Bash login retries if Docker adds the block later. Only a complete, marked prefix moves.
-The short rules in `shell-base/config/AGENTS.md` and Docker's kit list remain loaded.
+The short rules in `personal/config/AGENTS.md` and Docker's kit list remain loaded.
 Rebuild existing sandboxes to pick up the change.

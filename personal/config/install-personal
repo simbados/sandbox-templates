@@ -1,0 +1,13 @@
+#!/bin/bash
+# Runs as the agent once at creation. Keep any guidance already injected by sbx.
+set -eu
+cd /home/agent
+src=/usr/share/personal
+mkdir -p .config/git .config/helix .claude .codex .gemini/config
+cp "$src/gitconfig" .config/git/config
+cp "$src/config.toml" .config/helix/config.toml
+cp "$src/AGENTS.md" .claude/AGENTS.md
+cat "$src/CLAUDE.md" >> .claude/CLAUDE.md
+cat "$src/AGENTS.md" >> .codex/AGENTS.md
+ln -sfn /usr/share/shell-base/agy-skills .gemini/config/skills
+ln -sfn /home/agent/.codex/AGENTS.md .gemini/AGENTS.md

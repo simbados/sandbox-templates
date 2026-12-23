@@ -2,7 +2,7 @@
 
 Edit `shell-base/shell-base.dockerfile` directly. COPY only what's needed just before use.
 Base network rules serve all projects. Put project hosts in mixins.
-`shell-base/config/AGENTS.md` ships inside sandboxes.
+`personal/config/AGENTS.md` ships in personal sandboxes.
 
 ## sbx
 

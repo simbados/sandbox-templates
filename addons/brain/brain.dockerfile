@@ -2,7 +2,7 @@
 # why FROM scratch, --chmod and nothing under /home/agent). brain runs with the system Python.
 FROM scratch
 COPY --chmod=0755 skills/brain /usr/share/brain/skills/brain
-# agy finds skills only in ~/.gemini/config/skills, which shell-base links to this directory.
+# agy finds skills only in ~/.gemini/config/skills, which the personal mixin links to this directory.
 COPY --chmod=0755 skills/brain /usr/share/shell-base/agy-skills/brain
 COPY --chmod=0755 brain /usr/local/bin/brain
 # Hooks: tasks at session start, a reminder after commits (brain hook). Claude Code reads drop-ins
