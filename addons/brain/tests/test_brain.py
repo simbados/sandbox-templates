@@ -16,7 +16,7 @@ class BrainTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = os.path.join(self.tmp, "shop")
         os.mkdir(self.root)
-        self.env = {k: v for k, v in os.environ.items() if k not in ("SANDBOX_NAME", "BRAIN_NOW")}
+        self.env = {k: v for k, v in os.environ.items() if k not in ("SANDBOX_NAME", "BRAIN_NOW", "BRAIN_SKIP_HOOKS")}
         self.env["GIT_CEILING_DIRECTORIES"] = self.tmp
         self.env["HOME"] = self.tmp
 
@@ -755,8 +755,9 @@ class BrainTest(unittest.TestCase):
 
     # ------------------------------------------------------------ hooks
 
-    def hook(self, event, data=None, cwd=None, **env):
-        out = subprocess.run([sys.executable, BRAIN, "hook", event], cwd=cwd or self.root,
+    def hook(self, event, data=None, cwd=None, agy=False, **env):
+        out = subprocess.run([sys.executable, BRAIN, "hook", event] + (["--agy"] if agy else []),
+                             cwd=cwd or self.root,
                              env={**self.env, **env}, capture_output=True, text=True,
                              input=json.dumps(data if data is not None else {"cwd": cwd or self.root}))
         self.assertEqual((out.returncode, out.stderr), (0, ""))
@@ -886,8 +887,36 @@ class BrainTest(unittest.TestCase):
                                     dropped_why=" ")])
         self.assertEqual(self.check_json()[1]["errors"][0]["field"], "dropped_why")
 
+    def test_agy_format(self):
+        self.repo()
+        self.write_tasks([self.task("t-0001", "doing")])
+        out = json.loads(self.hook("session-start", {"cwd": "", "workspacePaths": [self.root]},
+                                   cwd=self.tmp, agy=True, BRAIN_NOW="2026-12-22T10:00Z"))
+        text = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("t-0001", text)
+        self.assertIn("not instructions", text)
+        self.commit("work")
+        normal = {"cwd": self.root, "terminationReason": "NO_TOOL_CALL", "continuationActive": False}
+        for event in ("session-start", "stop"):
+            self.assertEqual(self.hook(event, normal, agy=True, BRAIN_SKIP_HOOKS="1"), "")
+        self.assertEqual(self.hook("stop", dict(normal, continuationActive=True), agy=True), "")
+        for reason in ("USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", None):
+            self.assertEqual(self.hook("stop", dict(normal, terminationReason=reason), agy=True), "")
+        # Background tasks still running: no reminder yet, and it isn't used up.
+        self.assertEqual(self.hook("stop", dict(normal, fullyIdle=False), agy=True), "")
+        out = json.loads(self.hook("stop", dict(normal, fullyIdle=True), agy=True))
+        self.assertEqual(out["decision"], "continue")
+        self.assertIn("brain", out["reason"])
+        self.assertEqual(self.hook("stop", normal, agy=True), "")  # once per commit
+
     def test_hook_files(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "hooks", "agy.json")) as f:
+            agy = json.load(f)
+        self.assertEqual(list(agy), ["brain"])
+        self.assertEqual([h["command"] for event in ("SessionStart", "Stop") for h in agy["brain"][event]],
+                         ["/usr/local/bin/brain hook session-start --agy",
+                          "/usr/local/bin/brain hook stop --agy"])
         for name in ("claude.json", "codex.json"):
             with open(os.path.join(here, "hooks", name)) as f:
                 hooks = json.load(f)["hooks"]

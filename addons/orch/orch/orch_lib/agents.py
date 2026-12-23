@@ -130,6 +130,7 @@ def run_process(cmd, cwd, stdout, stderr, timeout_s, env=None):
 
 def _env():
     env = dict(os.environ)
+    env["BRAIN_SKIP_HOOKS"] = "1"  # leave task prompts and reminders for the driver
     env.pop("CLAUDECODE", None)  # a reviewer claude started from a claude driver is its own session
     return env
 

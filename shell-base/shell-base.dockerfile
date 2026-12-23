@@ -221,7 +221,11 @@ COPY --chown=agent:agent config/AGENTS.md /home/agent/.codex/
 
 # One copy for Docker's agent-skill capability and Antigravity's discovery directory.
 COPY --chmod=0755 skills/scan-dependencies /usr/share/shell-base/agy-skills/scan-dependencies
-RUN ln -sfn /usr/share/shell-base/agy-skills ~/.gemini/config/skills && \
+# agy's global hooks (~/.gemini/config/hooks.json) link to /usr/share/shell-base/agy-hooks.json,
+# empty here; an add-on with hooks (brain) replaces that file in its layer. Only one add-on can.
+RUN echo '{}' | sudo tee /usr/share/shell-base/agy-hooks.json > /dev/null && \
+    ln -sfn /usr/share/shell-base/agy-skills ~/.gemini/config/skills && \
+    ln -sfn /usr/share/shell-base/agy-hooks.json ~/.gemini/config/hooks.json && \
     ln -sfn /home/agent/.codex/AGENTS.md ~/.gemini/AGENTS.md
 
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the
