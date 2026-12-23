@@ -63,10 +63,11 @@
 #          starts fresh)
 #   -b     build only: -r, but `sbx create` instead of `sbx run`, so nothing attaches (used by
 #          rebuild-open)
-#   -t     test only: create the sandbox from the current kits as try--<pid>-<sandbox>, remove that
+#   -t     test only: create the sandbox from the current kits as try--<random>-<sandbox>, remove that
 #          again and leave the existing one alone. Like a start, it locks the project files and runs
-#          the project's hooks. Every rebuild does this first (see below)
-#   -T     with -r or -b: skip that test (faster, but a failed build leaves you without a sandbox)
+#          the project's hooks. Every rebuild does this first (see below). With rebuild-open: test
+#          every open sandbox, stop and rebuild nothing
+#   -T     with -r, -b or rebuild-open: skip that test (faster, but a failed build leaves you without a sandbox)
 #   -c     sealed only: name the sandbox, so several sealed sandboxes of one flavor can run at once
 #          (`sbx-up sealed -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
 #   -k     sealed only: keep the sandbox and its workspace when the session ends; the next
@@ -112,7 +113,7 @@
 # if stopped) and only create one when none exists. sbx keeps the kits a sandbox was created
 # with, so after changes to shell-base, agents/*.ref or .sbx-kits/ run with -r: that removes
 # the sandbox first, and anything installed by hand inside it is gone (put it in .sbx-kits/).
-# Before the removal sbx-up creates a second sandbox, try--<pid>-<sandbox>, from the same kits and
+# Before the removal sbx-up creates a second sandbox, try--<random>-<sandbox>, from the same kits and
 # mounts and removes it again. If that fails, the old sandbox stays as it is. The project's
 # install and startup hooks therefore run once more, while the old sandbox may still be running.
 # Two things do come along (not for a fresh sealed start): before the removal sbx-up saves the
@@ -207,6 +208,18 @@ recheck_mounts() {
       exit 1
     fi
   done
+}
+
+# Stops sbx-up if sandbox NAME came, went or got other mounts since it was last checked: another
+# sbx-up may have replaced it during a prompt or a test build. Not seen: a replacement with the same
+# workspace and mounts, since sbx ls documents no sandbox ID.
+recheck_sandbox() {
+  local was="$EXISTS" was_mounts="${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}"
+  check_workspace "$(mounts_record "$NAME")"
+  if [ "$EXISTS" != "$was" ] || [ "${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}" != "$was_mounts" ]; then
+    echo "sbx-up: $NAME changed while waiting, not continuing" >&2; exit 1
+  fi
+  recheck_mounts
 }
 
 # se can start in a subdirectory or a linked worktree. Only accept a known sbx-up
@@ -454,7 +467,7 @@ try_open() {
     eval "\"\$launcher\" ${DRY_RUN:+-n} -t -y ${TERM_ARGS[$i]}" </dev/null || TRY_FAILED+="$name "
   done
   trap - INT
-  [ -z "$DRY_RUN" ] || return 0
+  [ -z "$DRY_RUN$TRY_ONLY" ] || return 0
   find_terminals
   refuse_unhandled "$TRY_FAILED"
   for i in "${!TERM_TARGETS[@]}"; do
@@ -510,6 +523,18 @@ rebuild_open() {
     return
   fi
 
+  if [ -n "$TRY_ONLY" ]; then
+    {
+      echo "test a new build of each open sandbox (nothing is stopped or rebuilt):"
+      printf '  %s\n' "${TERM_NAMES[@]}" | sort -u
+    } >&2
+    [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Go on? [y/N] "
+    try_open
+    [ "$TRY_FAILED" = " " ] || echo "sbx-up: the new build failed:$TRY_FAILED" >&2
+    [ "$TRY_FAILED" = " " ]
+    return
+  fi
+
   {
     echo "$what${REOPEN_CMD[*]:+ (${REOPEN_CMD[*]})} and reattach in each ${where} (running sessions end):"
     for i in "${!TERM_TARGETS[@]}"; do
@@ -518,7 +543,7 @@ rebuild_open() {
   } >&2
   [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Go on? [y/N] "
 
-  if [ -z "$REOPEN" ]; then
+  if [ -z "$REOPEN$SKIP_TRY" ]; then
     try_open
     if [ "$TRY_FAILED" != " " ]; then
       echo "sbx-up: the new build failed, sandbox and tabs left as they are:$TRY_FAILED" >&2
@@ -892,12 +917,25 @@ save_sandbox() {
 # Creates the new sandbox under another name and removes it again, so a build or install hook that
 # fails is found while the old sandbox still exists. slug never leaves two hyphens in a row, so no
 # project's sandbox is called try--*. Reads KITS, PROJECT and MOUNTS (append_workspace).
-# The process ID keeps two tests apart, so only a sandbox made here is ever removed.
-#   try_sandbox shop-all  =>  sbx create --name try--4711-shop-all ...; sbx rm -f try--4711-shop-all
+# The random name must be free before the create, so the cleanup only removes a sandbox made here.
+#   try_sandbox shop-all  =>  sbx create --name try--9f3c01ab-shop-all ...; sbx rm -f try--9f3c01ab-shop-all
 try_sandbox() {
-  local try="try--$$-$1" rc=0
-  try="${try:0:63}"  # sbx's limit
-  while [[ $try == *[.-] ]]; do try="${try%?}"; done
+  local try="" id list rc=0
+  while [ -z "$try" ]; do
+    id="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+    list="$(sbx ls --json)" && [ "${#id}" -eq 8 ] ||
+      { echo "sbx-up: $1: cannot find a free name for the test, nothing removed" >&2; return 1; }
+    try="try--$id-$1"
+    try="${try:0:63}"  # sbx's limit
+    while [[ $try == *[.-] ]]; do try="${try%?}"; done
+    # jq -e: 1 is "not listed", anything above is unreadable output.
+    jq -e --arg n "$try" '. // [] | any(.[]; .name == $n)' <<<"$list" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) try="" ;;  # taken
+      1) rc=0 ;;
+      *) echo "sbx-up: $1: cannot read sbx ls --json, nothing removed" >&2; return 1 ;;
+    esac
+  done
   CMD=(sbx create --name "$try")
   append_workspace
   if [ -n "$DRY_RUN" ]; then
@@ -1077,6 +1115,12 @@ done
 if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/agents" ] || [ ! -f "$REPO/personal/session.env" ]; then
   echo "sbx-up: missing shell-base/, agents/ or personal/ in $REPO." >&2
   exit 1
+fi
+
+# Without this, `-t reopen` would stop the tabs although only a test was asked for.
+if [ -n "$TRY_ONLY$SKIP_TRY" ]; then
+  case "${1:-}" in kit|unlock|reopen) echo "sbx-up: -t and -T do not go with $1" >&2; exit 2 ;; esac
+  if [ -n "$TRY_ONLY" ] && [ -n "$SKIP_TRY" ]; then echo "sbx-up: -t and -T exclude each other" >&2; exit 2; fi
 fi
 
 SEALED=""
@@ -1277,14 +1321,7 @@ fi
 
 if [ -z "$YES" ] && [ -z "$DRY_RUN" ]; then
   confirm
-  # Another sbx-up may have replaced the sandbox while the prompt waited: check again.
-  was="$EXISTS"
-  was_mounts="${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}"
-  check_workspace "$(mounts_record "$NAME")"
-  if [ "$EXISTS" != "$was" ] || [ "${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}" != "$was_mounts" ]; then
-    echo "sbx-up: $NAME changed while waiting, not continuing" >&2; exit 1
-  fi
-  recheck_mounts
+  recheck_sandbox
 fi
 
 # Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
@@ -1300,6 +1337,7 @@ if [ -n "$TRY_ONLY" ] || { [ -n "$EXISTS" ] && [ -z "$REUSE$SKIP_TRY" ] &&
   [ -z "$SEALED" ] || run mkdir -p "$PROJECT"
   try_sandbox "$NAME" || exit 1
   [ -z "$TRY_ONLY" ] || exit 0
+  [ -n "$DRY_RUN" ] || recheck_sandbox  # the test can take minutes
 fi
 
 # Record the add-ons this sandbox is created with, for the reuse warning and rebuild-open. Written
@@ -1332,6 +1370,7 @@ if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
     save_sandbox "$NAME" "$PROJECT" || exit 1
     RESTORE=1
   fi
+  [ -n "$DRY_RUN" ] || recheck_sandbox  # saving takes a while too
   echo "sbx-up: removing existing sandbox $NAME" >&2
   run sbx rm -f "$NAME"
 fi

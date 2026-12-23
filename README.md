@@ -70,9 +70,9 @@ Copy them from `~/.local/share/sbx-templates/current/host/shortcuts.fish` into `
 
 ### Rebuilding open tabs
 
-A rebuild first creates a second sandbox (`try--<pid>-<name>`) from the current kits and removes it again.
+A rebuild first creates a second sandbox (`try--<random>-<name>`) from the current kits and removes it again.
 If that fails, the old sandbox and its tabs stay as they are and `sr` goes on with the others.
-Your tabs keep running until all tests are done. The project's install and startup hooks run
+Your tabs keep running until all tests are done. `sr -t` runs only the tests, `sr -T` skips them. The project's install and startup hooks run
 once more for the test, next to the open sandbox.
 
 Preview with `sr -n`. For personal sandboxes created with `sbx-up`, `sr` and `sup` recognize

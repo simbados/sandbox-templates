@@ -80,7 +80,12 @@ cat > "$tmp/bin/sbx" <<'STUB'
 # LS_JSON: raw output instead. LS_LATER: raw output from the second ls on.
 if [[ $1 == ls ]]; then
   n=$(($(cat "$HOME/ls-count" 2>/dev/null || echo 0) + 1)); echo "$n" > "$HOME/ls-count"
-  if [[ -n ${LS_LATER:-} && $n -gt 1 ]]; then
+  # LS_TRIED: raw output once a test sandbox was created; LS_SAVED: once conversations were read.
+  if [[ -n ${LS_TRIED:-} ]] && grep -q '^create --name try--' "$HOME/calls"; then
+    echo "$LS_TRIED"
+  elif [[ -n ${LS_SAVED:-} ]] && grep -q '^exec ' "$HOME/calls"; then
+    echo "$LS_SAVED"
+  elif [[ -n ${LS_LATER:-} && $n -gt 1 ]]; then
     echo "$LS_LATER"
   elif [[ -n ${LS_JSON:-} ]]; then
     echo "$LS_JSON"
@@ -502,8 +507,8 @@ test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8
 test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8000,"protocol":"tcp4"}]')" = -  # no sandbox port
 test "$(port_specs <<<'[{"host_port":8080,"sandbox_port":3000},{"what":1}]')" = $'8080:3000/tcp4\n-'
 # The sbx calls, one line each (the sh -c scripts span several lines).
-# try--PID- becomes try--.
-calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | sed 's/try--[0-9]*-/try--/' | cut -d' ' -f1-4; }
+# try--RANDOM- becomes try--.
+calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | sed 's/try--[0-9a-f]*-/try--/' | cut -d' ' -f1-4; }
 mkdir -p "$tmp/keep"
 keep=$(cd -P "$tmp/keep" && pwd)
 export EXISTING="keep-claude=$keep"
@@ -523,18 +528,46 @@ grep -qx 'run --name keep-claude -- -lc claude --permission-mode auto' "$tmp/cal
 test "$(head -n 1 "$tmp/restored")" = aGlzdG9yeQ==
 grep -q '^sha256:[0-9a-f]\{64\}$' "$tmp/restored"
 # The test build gets the same kits and folders as the real one.
-test "$(grep '^create --name try--' "$tmp/calls" | sed 's/try--[0-9]*-//')" = "$(grep '^create --name keep-claude ' "$tmp/calls")"
+test "$(grep '^create --name try--' "$tmp/calls" | sed 's/try--[0-9a-f]*-//')" = "$(grep '^create --name keep-claude ' "$tmp/calls")"
 # A new build that fails leaves the old sandbox alone.
 : > "$tmp/calls"
-if FAIL_CREATE='try--[0-9]*-keep-claude' bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt despite a failed test" >&2; exit 1; fi
+if FAIL_CREATE='try--[0-9a-f]*-keep-claude' bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt despite a failed test" >&2; exit 1; fi
 grep -q 'new build failed.*nothing removed' "$tmp/error2"
 if grep -qE '^(rm -f|create --name|run --name|port ls) keep-claude|^exec ' "$tmp/calls"; then echo "touched after a failed test" >&2; exit 1; fi
 test "$(calls | tail -n 1)" = 'rm -f try--keep-claude'
 # The test sandbox can't be removed: the old one stays too.
 : > "$tmp/calls"
 if FAIL_RM='try--.*' bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt next to a leftover test" >&2; exit 1; fi
-grep -q "test sandbox can't be removed.*sbx rm -f try--[0-9]*-keep-claude" "$tmp/error2"
+grep -q "test sandbox can't be removed.*sbx rm -f try--[0-9a-f]*-keep-claude" "$tmp/error2"
 if grep -q ' keep-claude' "$tmp/calls"; then echo "touched next to a leftover test" >&2; exit 1; fi
+# The sandbox is replaced or removed during the test, or while its conversations are saved: hands off.
+for later in LS_TRIED='[{"name":"keep-claude","workspaces":["/elsewhere"]}]' LS_TRIED='[]' \
+    LS_SAVED='[{"name":"keep-claude","workspaces":["/elsewhere"]}]'; do
+  : > "$tmp/calls"
+  if env HISTORY=aGk= "$later" bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt despite $later" >&2; exit 1; fi
+  grep -qE 'refusing reuse or removal|changed while waiting' "$tmp/error2"
+  if grep -qE '^(rm -f|create --name) keep-claude' "$tmp/calls"; then echo "removed despite $later" >&2; exit 1; fi
+  # Replaced during the test: its conversations aren't read either.
+  if [[ $later == LS_TRIED=* ]] && grep -q '^exec ' "$tmp/calls"; then echo "read despite $later" >&2; exit 1; fi
+done
+rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
+# A test name that is taken is never used or removed, even if the create then fails.
+cat > "$tmp/bin/od" <<'STUB'
+#!/usr/bin/env bash
+n=$(($(cat "$HOME/od-count" 2>/dev/null || echo 0) + 1)); echo "$n" > "$HOME/od-count"
+[[ $n -eq 1 ]] && echo ' aa aa aa aa' || echo ' bb bb bb bb'
+STUB
+chmod +x "$tmp/bin/od"
+: > "$tmp/calls"
+if LS_JSON="$(jq -nc --arg w "$keep" '[{name:"keep-claude",workspaces:[$w]},{name:"try--aaaaaaaa-keep-claude",workspaces:["/other"]}]')" \
+  FAIL_CREATE='try--.*' bin/sbx-up -y -r claude "$keep" 2>/dev/null; then exit 1; fi
+grep -q '^rm -f try--bbbbbbbb-keep-claude$' "$tmp/calls"
+if grep -q aaaaaaaa "$tmp/calls"; then echo "touched a sandbox it did not create" >&2; exit 1; fi
+rm "$tmp/bin/od"
+for cmd in kit unlock reopen; do
+  if bin/sbx-up -y -t $cmd 2>"$tmp/error2"; then echo "accepted -t $cmd" >&2; exit 1; fi
+  grep -q 'do not go with' "$tmp/error2"
+done
 # -t only tests, -T skips the test.
 : > "$tmp/calls"
 bin/sbx-up -y -t claude "$keep" 2>/dev/null
@@ -757,14 +790,23 @@ STUB
   test -d "$tmp/rehab-app/.sbx-kits"
   # One new build fails: its sandbox and tabs stay, the others are rebuilt. The fake kill logs.
   open() { : > "$tmp/calls"; : > "$tmp/sent"; : > "$tmp/killed"
-    bash -c 'kill() { echo "$*" >> "$HOME/killed"; [ "$1" != -0 ]; }; source bin/sbx-up -y rebuild-open' 2>"$tmp/notices"; }
-  if FAIL_CREATE='try--[0-9]*-cooking-claude' open; then exit 1; fi
+    bash -c 'kill() { echo "$*" >> "$HOME/killed"; [ "$1" != -0 ]; }; source bin/sbx-up -y "$@" rebuild-open' _ "$@" 2>"$tmp/notices"; }
+  if FAIL_CREATE='try--[0-9a-f]*-cooking-claude' open; then exit 1; fi
   grep -q 'left as they are: cooking-claude' "$tmp/notices"
   if grep -qE '^(rm -f|create --name) cooking-claude' "$tmp/calls"; then exit 1; fi
   if grep -q 900002 "$tmp/killed" || grep -q cooking "$tmp/sent"; then exit 1; fi
   grep -q '^-HUP 900001$' "$tmp/killed"
   grep -q '^create --name rehab-app-all ' "$tmp/calls"
   test "$(grep -c '^send ' "$tmp/sent")" -eq 4
+  # sr -t: tests every sandbox once, touches nothing else. sr -T: no tests.
+  open -t
+  test "$(grep -c '^create --name try--' "$tmp/calls")" -eq 3
+  test ! -s "$tmp/killed" && test ! -s "$tmp/sent"
+  if grep -vE '^(create --name|rm -f) try--' "$tmp/calls"; then echo "sr -t did more than test" >&2; exit 1; fi
+  if FAIL_CREATE='try--[0-9a-f]*-cooking-claude' open -t; then exit 1; fi
+  open -T
+  if grep -q 'try--' "$tmp/calls"; then exit 1; fi
+  test "$(grep -c '^create --name ' "$tmp/calls")" -eq 3
   # All fail: nothing is stopped or removed.
   if FAIL_CREATE='try--[^ ]*' open; then exit 1; fi
   test ! -s "$tmp/killed" && test ! -s "$tmp/sent"
