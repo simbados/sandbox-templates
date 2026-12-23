@@ -36,6 +36,7 @@ Copy them from [`host/shortcuts.fish`](host/shortcuts.fish) into `~/.config/fish
 | `sr` / `sup` | `rebuild-open` / update sbx and `reopen` |
 | `se [cmd]` | shell or command in this project's sandbox |
 | `spp 8080` | publish a port of this project's sandbox (prefers `<project>-all`) |
+| `snet pypi.org` | allow hosts for this project's sandbox only |
 
 ## Good to know
 
