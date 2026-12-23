@@ -134,7 +134,7 @@ chmod +x "$tmp/bin/"*
   current="$HOME/.local/share/sbx-templates/current"
   mkdir -p "$dest" "$tmp/source/bin" "$tmp/source/scripts" "$tmp/source/host" "$tmp/project"
   cp -R lib agents shell-base personal project-template addons "$tmp/source/"
-  cp host/shortcuts.fish "$tmp/source/host/"
+  cp -R host/shortcuts.fish host/rex "$tmp/source/host/"
   cp scripts/{install-host.py,export-work.sh} "$tmp/source/scripts/"
   cp bin/sbx-{up,work,gh-token} "$tmp/source/bin/"
   cd "$tmp/source"
@@ -148,6 +148,9 @@ chmod +x "$tmp/bin/"*
 
   # Migrate both an old standalone copy and a link into the checkout, only on request.
   echo previous > "$dest/sbx-up"
+  functions="$HOME/.config/fish/functions"
+  mkdir -p "$functions"
+  echo previous > "$functions/rr.fish"
   ln -s "$PWD/bin/sbx-work" "$dest/sbx-work"
   ln -s "$PWD/bin/sbx-gh-token" "$dest/sbx-gh-token"
   if install_host 2>"$tmp/error"; then exit 1; fi
@@ -158,6 +161,10 @@ chmod +x "$tmp/bin/"*
   touch personal/private-file
   install_host --replace
   grep -qx previous "$dest"/.sbx-up.bak-*
+  grep -qx previous "$functions"/.rr.fish.bak-*
+  test "$functions/rr.fish" -ef "$current/host/rex/rr.fish"
+  test "$HOME/.config/rex/workspaces.lua" -ef "$current/host/rex/workspaces.lua"
+  test ! -e "$HOME/.config/rex/init.lua"
   test -L "$dest"/.sbx-work.bak-*
   test -L "$dest"/.sbx-gh-token.bak-*
   test ! "$dest/sbx-gh-token" -ef "$PWD/bin/sbx-gh-token"
@@ -188,6 +195,30 @@ chmod +x "$tmp/bin/"*
   install_host --revision "$first"
   test "$(cat "$current/REVISION")" = "$first"
 
+  # Rolling back to a release without the Rex files removes the links, an update brings them back.
+  git rm -rqf host/rex
+  git commit -qm 'before rex' -- host/rex
+  before_rex=$(git rev-parse HEAD)
+  git revert --no-edit HEAD >/dev/null
+  rex_link="$HOME/.config/rex/workspaces.lua"
+  echo '-- mine' > "$HOME/.config/rex/init.lua"
+  install_host --revision "$before_rex" > "$tmp/rollback"
+  grep -q 'comment that part out' "$tmp/rollback"
+  test ! -L "$rex_link" && test ! -L "$functions/rr.fish"
+  test "$dest/sbx-up" -ef "$current/bin/sbx-up"
+  install_host
+  test "$rex_link" -ef "$current/host/rex/workspaces.lua" && test "$functions/rr.fish" -ef "$current/host/rex/rr.fish"
+  grep -qx -- '-- mine' "$HOME/.config/rex/init.lua"
+
+  # A symlinked config folder is never written to, and the commands still update.
+  mv "$HOME/.config/rex" "$tmp/dotfiles"
+  rm "$tmp/dotfiles/workspaces.lua"
+  ln -s "$tmp/dotfiles" "$HOME/.config/rex"
+  install_host --revision "$first" > "$tmp/skipped"
+  grep -q "Skipped .*workspaces.lua: .*/.config/rex is a symlink" "$tmp/skipped"
+  test ! -e "$tmp/dotfiles/workspaces.lua"
+  test "$(cat "$current/REVISION")" = "$first"
+
   # Reject a committed link out of a kit before changing the active release.
   prior=$(readlink "$current")
   ln -s "$tmp/source" personal/outside
@@ -198,6 +229,38 @@ chmod +x "$tmp/bin/"*
   test "$(readlink "$current")" = "$prior"
   "$dest/sbx-up" -n shell "$tmp/project" >/dev/null
 )
+
+# rr rebuilds every exported project, then opens the ones that were built.
+if command -v fish >/dev/null; then
+  cat > "$tmp/rr-test.fish" <<'FISH'
+source host/rex/rr.fish
+function rex
+    if test "$argv[2]" = export_projects
+        printf 'a\tall\t/p/a\t\nb\tclaude\t/p/b\t\nc\tall\t/p/c\t/p\n' > (string replace file= '' $argv[3])
+    else
+        echo "rex $argv"
+    end
+end
+function sbx-up
+    echo "sbx-up $argv"
+    test "$argv[-1]" != /p/b
+end
+rr $argv
+FISH
+  if fish --no-config "$tmp/rr-test.fish" >"$tmp/rr" 2>"$tmp/error"; then exit 1; fi
+  grep -q 'Not rebuilt or opened: b ' "$tmp/error"
+  diff "$tmp/rr" - <<'EXPECTED'
+rex do close_projects
+sbx-up -b -y all /p/a
+sbx-up -b -y claude /p/b
+sbx-up -b -y -m /p all /p/c
+rex do open_named project=a
+rex do open_named project=c
+EXPECTED
+  fish --no-config "$tmp/rr-test.fish" open >"$tmp/rr"
+  if grep -q sbx-up "$tmp/rr"; then exit 1; fi
+  test "$(grep -c open_named "$tmp/rr")" -eq 3
+fi
 
 # The exported launcher has only the shared base, official agents and shared code.
 (
