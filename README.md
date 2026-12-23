@@ -35,7 +35,7 @@ Copy them from [`host/shortcuts.fish`](host/shortcuts.fish) into `~/.config/fish
 | `sa [-r] [claude]` | `sbx-up all` for this project |
 | `sr` / `sup` | `rebuild-open` / update sbx and `reopen` |
 | `se [cmd]` | shell or command in this project's sandbox |
-| `spp 8080` | publish a port of `<project>-all` |
+| `spp 8080` | publish a port of this project's sandbox (prefers `<project>-all`) |
 
 ## Good to know
 
