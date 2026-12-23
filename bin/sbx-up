@@ -120,6 +120,8 @@
 # sealed always creates a fresh sandbox, except with -k, which reuses a kept one (-r -k rebuilds it
 # from the current kits and keeps its workspace).
 #
+# se tabs (sbx exec -it NAME) in sbx-up projects reattach with bash -l or a Codex/Claude
+# conversation picker. Other exec commands are never replayed.
 # rebuild-open runs on the host, in Rex (https://www.superlogical.com/rex/docs) or, when rex isn't
 # installed, tmux (all sessions of the default server). It finds every Rex terminal or tmux pane
 # whose foreground process is a `sbx run --name <project>-<flavor>` or a kept
@@ -187,7 +189,45 @@ source "$(repo_root)/lib/sandbox.sh"
 # Terminals found by rebuild_open, one entry per index: where to type (TERM_SESSIONS is the Rex
 # session, empty for tmux; TERM_TARGETS the Rex block or tmux pane), the sbx process, the project
 # or sealed workspace, the sandbox and the sbx-up arguments that build and reattach it.
-TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_NAMES=(); TERM_ARGS=()
+TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_NAMES=(); TERM_ARGS=(); TERM_ATTACH=()
+UNHANDLED_EXEC=" "
+
+# Checks SANDBOX_MOUNTS again: the folders may have changed since they were checked or recorded (a
+# repo cloned into a read-write one).
+recheck_mounts() {
+  local mount spec
+  for mount in ${SANDBOX_MOUNTS[@]+"${SANDBOX_MOUNTS[@]}"}; do
+    case "$mount" in *:ro) spec="$mount" ;; *) spec="$mount:rw" ;; esac
+    # It must still pass and still be the same folder (an ancestor swapped for a symlink isn't).
+    if [ "$(resolve_mount "$spec")" != "$mount" ]; then
+      [ -z "$REUSE" ] || echo "sbx-up: $NAME's recorded mount no longer passes; sbx-up -r ... to start it without" >&2
+      exit 1
+    fi
+  done
+}
+
+# se can start in a subdirectory or a linked worktree. Only accept a known sbx-up
+# sandbox with its recorded workspace mounts before stopping a tab.
+#   exec_project shop-all  =>  /Users/me/projects/shop
+exec_project() (
+  local NAME="$1" PROJECT list EXISTS RECORDED_MOUNTS SANDBOX_MOUNTS REUSE=1
+  [ -f "$(addons_record "$NAME")" ] || return 1
+  list="$(sbx ls --json)" || return 1
+  PROJECT="$(jq -er --arg n "$NAME" '
+    [.[] | select(.name == $n)] | select(length == 1) | .[0].workspaces[0]
+    | select(type == "string" and startswith("/") and (test("[[:cntrl:]]") | not))
+  ' <<<"$list")" || return 1
+  [ -d "$PROJECT" ] && [ "$(cd -P "$PROJECT" && pwd)" = "$PROJECT" ] || return 1
+  check_workspace "$(mounts_record "$NAME")" "$list"
+  [ -n "$EXISTS" ] || return 1
+  SANDBOX_MOUNTS=(${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"})
+  recheck_mounts
+  if [ -n "${2:-}" ]; then
+    [ "$PROJECT" = "$2" ] || return 1
+    set_lock uchg "$PROJECT" || return 1
+  fi
+  printf '%s\n' "$PROJECT"
+)
 
 # Adds a terminal whose foreground process is sbx to the TERM_* arrays, if that sbx is a
 # `sbx run --name <project>-<flavor>` started by sbx-up in <project>, or a kept sealed sandbox
@@ -206,7 +246,41 @@ add_terminal() {
   # -ww: macOS's ps cuts the line at the terminal width (79 columns without one).
   args="$(ps -ww -o args= -p "$pid" 2>/dev/null)" || return 0
   local flags="${args%% -- *}"
-  name="$(sed -n 's/^.* --name \([^ ]*\).*$/\1/p' <<<"$flags")"
+  local attach="" exec_cmd
+  # ps flattens argv. Never replay arbitrary arguments or interpret --name inside an exec command.
+  if [[ $args =~ ^([^[:space:]]*/)?sbx[[:space:]]exec[[:space:]](.*)$ ]]; then
+    if ! [[ ${BASH_REMATCH[2]} =~ ^-it[[:space:]]([a-z0-9][a-z0-9.-]*)[[:space:]](.+)$ ]]; then
+      # Unknown flags can take values. Protect every candidate name on this line.
+      UNHANDLED_EXEC+="${args//[[:space:]]/ } "
+      echo "sbx-up: skipping $label: unsupported sbx exec flags" >&2
+      return 0
+    fi
+    name=${BASH_REMATCH[1]}
+    exec_cmd=${BASH_REMATCH[2]}
+    case "$name" in
+      work--*) return 0 ;;
+      sealed-*)
+        UNHANDLED_EXEC+="$name "
+        echo "sbx-up: skipping $label: exec in sealed sandbox $name" >&2
+        return 0 ;;
+    esac
+    case "$exec_cmd" in
+      'bash -l') attach="sbx exec -it $name bash -l" ;;
+      codex|'codex resume') attach="sbx exec -it $name codex resume" ;;
+      claude|'claude --resume') attach="sbx exec -it $name claude --resume" ;;
+      *)
+        UNHANDLED_EXEC+="$name "
+        echo "sbx-up: skipping $label: unsupported exec command in $name" >&2
+        return 0 ;;
+    esac
+    if ! cwd="$(exec_project "$name")"; then
+      UNHANDLED_EXEC+="$name "
+      echo "sbx-up: skipping $label: cannot verify sbx-up workspace for $name" >&2
+      return 0
+    fi
+  else
+    name="$(sed -n 's/^.* --name \([^ ]*\).*$/\1/p' <<<"$flags")"
+  fi
   case "$name" in
     "") echo "sbx-up: skipping $label: sbx without --name ($args)" >&2; return 0 ;;
     work--*) return 0 ;;  # sbx-work owns these sessions
@@ -238,6 +312,7 @@ add_terminal() {
   fi
   TERM_SESSIONS+=("$session"); TERM_TARGETS+=("$target"); TERM_PIDS+=("$pid")
   TERM_CWDS+=("$cwd"); TERM_NAMES+=("$name"); TERM_ARGS+=("$cmd")
+  TERM_ATTACH+=("${attach:-sbx-up -y -C $cmd}")
 }
 
 # For an all or agent-list sandbox, prints " AGENT" when its sbx runs that agent's launch line
@@ -276,7 +351,9 @@ find_rex_terminals() {
     while IFS= read -r block; do
       [ -n "$block" ] || continue
       if ! info="$(rex block call -s "$session" -b "$block" process 2>&1 </dev/null)"; then
-        echo "sbx-up: skipping block $block, rex can't inspect it: $info" >&2
+        # Rex blocks with only the info method have no terminal process.
+        case "$info" in *'has no method "process"; methods: info') continue ;; esac
+        echo "sbx-up: skipping $block, rex can't inspect it: $info" >&2
         continue
       fi
       [ "$(jq -r '.foreground.name // ""' <<<"$info")" = sbx ] || continue
@@ -357,6 +434,13 @@ rebuild_open() {
     exit 1
   fi
 
+  # Removing the sandbox would also terminate exec commands we cannot restore.
+  for name in "${TERM_NAMES[@]}"; do
+    case "$UNHANDLED_EXEC" in
+      *" $name "*) echo "sbx-up: close the skipped exec tab in $name first; nothing stopped" >&2; exit 1 ;;
+    esac
+  done
+
   if [ ${#TERM_TARGETS[@]} -eq 0 ]; then
     echo "sbx-up: no sandbox open in a $where" >&2
     [ ${#REOPEN_CMD[@]} -eq 0 ] || run "${REOPEN_CMD[@]}"
@@ -408,7 +492,7 @@ rebuild_open() {
         echo "sbx-up: sbx ls still fails after 60 seconds, not reattaching; once sbx works, run:" >&2
         for i in "${!TERM_TARGETS[@]}"; do
           case "$stuck" in *" $i "*) continue ;; esac
-          printf '  in %s %-12s  sbx-up -y -C %s\n' "$where" "${TERM_TARGETS[$i]}" "${TERM_ARGS[$i]}" >&2
+          printf '  in %s %-12s  %s\n' "$where" "${TERM_TARGETS[$i]}" "${TERM_ATTACH[$i]}" >&2
         done
         return 1
       fi
@@ -442,10 +526,16 @@ rebuild_open() {
         echo "sbx-up: ${TERM_NAMES[$i]} skipped, its $where left alone" >&2
         continue ;;
     esac
-    # -C: an agent tab continues its last conversation (restored by the rebuild).
-    if ! type_into "$i" "sbx-up -y -C ${TERM_ARGS[$i]}"; then
+    # Direct exec bypasses sbx-up, so recheck the project before reattaching.
+    if [[ ${TERM_ATTACH[$i]} == "sbx exec "* ]] && [ -z "$DRY_RUN" ] &&
+       ! exec_project "${TERM_NAMES[$i]}" "${TERM_CWDS[$i]}" >/dev/null; then
+      echo "sbx-up: ${TERM_NAMES[$i]} workspace changed, not reattaching" >&2
       type_failed=1
-      echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?); run there: sbx-up -y -C ${TERM_ARGS[$i]}" >&2
+      continue
+    fi
+    if ! type_into "$i" "${TERM_ATTACH[$i]}"; then
+      type_failed=1
+      echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?); run there: ${TERM_ATTACH[$i]}" >&2
     fi
   done
   [ "$failed" = " " ] && [ "$stuck" = " " ] && [ -z "$cmd_failed" ] && [ -z "$type_failed" ]
@@ -1069,19 +1159,6 @@ else
   SANDBOX_MOUNTS=(${MOUNTS[@]+"${MOUNTS[@]}"})
 fi
 
-# Checks SANDBOX_MOUNTS again: the folders may have changed since they were checked or recorded (a
-# repo cloned into a read-write one).
-recheck_mounts() {
-  local mount spec
-  for mount in ${SANDBOX_MOUNTS[@]+"${SANDBOX_MOUNTS[@]}"}; do
-    case "$mount" in *:ro) spec="$mount" ;; *) spec="$mount:rw" ;; esac
-    # It must still pass and still be the same folder (an ancestor swapped for a symlink isn't).
-    if [ "$(resolve_mount "$spec")" != "$mount" ]; then
-      [ -z "$REUSE" ] || echo "sbx-up: $NAME's recorded mount no longer passes; sbx-up -r ... to start it without" >&2
-      exit 1
-    fi
-  done
-}
 [ -z "$REUSE" ] || recheck_mounts
 
 if [ -z "$YES" ] && [ -z "$DRY_RUN" ]; then

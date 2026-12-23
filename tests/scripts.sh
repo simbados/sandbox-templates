@@ -579,6 +579,63 @@ REPO=$root
 source <(sed -n '/^agent_resume() {/,/^}/p; /^all_agent() {/,/^}/p' bin/sbx-up)
 test "$(all_agent all 'sbx run --name shop-all -- -lc claude --continue --permission-mode auto || claude --permission-mode auto')" = ' claude'
 test "$(all_agent all 'sbx run --name shop-all -- -lc codex')" = ' codex'
+# se tabs: one rebuild per named sandbox, one safe command per tab. No live PIDs.
+(
+  mkdir -p "$tmp"/{personal-brain,cooking,rehab-app,terminals} "$XDG_STATE_HOME/sbx-up/addons"
+  export PATH="$tmp/terminals:$PATH"
+  for name in personal-brain-antigravity.claude cooking-claude rehab-app-all; do
+    touch "$XDG_STATE_HOME/sbx-up/addons/$name"
+  done
+  export LS_JSON=$(jq -nc --arg d "$(cd -P "$tmp" && pwd)" '
+    ["personal-brain-antigravity.claude","cooking-claude","rehab-app-all"]
+    | map({name: ., workspaces: [$d + "/" + sub("-[^-]+$";"")]})')
+  cat > "$tmp/terminals/rex" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'ls --json') echo '{"sessions":[{"session_id":"session:01"}]}' ;;
+  'send -s'|'send-key -s') echo "$*" >> "$HOME/sent" ;;
+  'block ls') printf 'block:%s\n' 0 1 2 3 4 5 6 7 ;;
+  'block call')
+    n=${6#block:}
+    if [ "$n" = 0 ]; then echo 'Error: block 0 has no method "process"; methods: info' >&2; exit 1; fi
+    echo "{\"foreground\":{\"name\":\"sbx\",\"pid\":90000$n,\"cwd\":\"/other/path\"}}" ;;
+  *) exit 1 ;;
+esac
+STUB
+  cat > "$tmp/terminals/ps" <<'STUB'
+#!/usr/bin/env bash
+case "$5" in
+  900001) echo 'sbx exec -it personal-brain-antigravity.claude bash -l' ;;
+  900002) echo 'sbx exec -it cooking-claude bash -l' ;;
+  900003|900005) echo 'sbx exec -it rehab-app-all bash -l' ;;
+  900004) echo '/opt/homebrew/bin/sbx exec -it rehab-app-all codex' ;;
+  900006) echo 'sbx exec -it work--shop-all bash -l' ;;
+  900007) echo "${OTHER_TAB:-sbx exec -it other-all make --name cooking-claude}" ;;
+esac
+STUB
+  chmod +x "$tmp/terminals/"*
+  bin/sbx-up -n rebuild-open > "$tmp/plan" 2>"$tmp/notices"
+  test "$(grep -c '^sbx create ' "$tmp/plan")" -eq 3
+  test "$(grep -c '^sbx rm -f rehab-app-all ' "$tmp/plan")" -eq 1
+  grep '^rex send ' "$tmp/plan" | tr -d '\\' > "$tmp/tabs"
+  test "$(wc -l < "$tmp/tabs")" -eq 5
+  grep -q 'block:2 .*sbx exec -it cooking-claude bash -l' "$tmp/tabs"
+  grep -q 'block:4 .*sbx exec -it rehab-app-all codex resume' "$tmp/tabs"
+  if grep -Eq 'work--|make --name|methods: info' "$tmp/plan" "$tmp/notices"; then exit 1; fi
+  # Exercise the post-reopen check too. Only the test shell sees the fake kill.
+  bash -c 'kill() { [ "$1" != -0 ]; }; source bin/sbx-up -y reopen' 2>"$tmp/notices"
+  test "$(grep -c '^send ' "$tmp/sent")" -eq 5
+  test -d "$tmp/rehab-app/.sbx-kits"
+  for cmd in '-it rehab-app-all make' '-i rehab-app-all make' '-it -u root rehab-app-all make'; do
+    if OTHER_TAB="sbx exec $cmd" bin/sbx-up -n rebuild-open > "$tmp/plan" 2>"$tmp/notices"; then exit 1; fi
+    grep -q 'nothing stopped' "$tmp/notices"
+    if grep -q '^kill ' "$tmp/plan"; then exit 1; fi
+  done
+  OTHER_TAB='sbx exec -it sealed-claude-test bash -l' bin/sbx-up -n reopen > "$tmp/plan" 2>"$tmp/notices"
+  grep -q 'exec in sealed sandbox sealed-claude-test' "$tmp/notices"
+  LS_JSON='[{"name":"cooking-claude","workspaces":["/missing"]}]' bin/sbx-up -n reopen > "$tmp/plan" 2>"$tmp/notices"
+  if grep -q '^kill ' "$tmp/plan"; then exit 1; fi
+)
 # The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
 printf 'n\n' | python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
   bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" > "$tmp/prompt" 2>&1 || true

@@ -318,7 +318,8 @@ project_kits() {
 #   record "/Users/me/projects:ro"  =>  workspaces must be ["/Users/me/notes", "/Users/me/projects:ro"]
 check_workspace() {
   local list workspace expected record line
-  list="$(sbx ls --json)" || { echo "${LAUNCHER:-sbx-up}: sbx ls failed, is sbx running?" >&2; exit 1; }
+  list="${2:-}"
+  [ -n "$list" ] || list="$(sbx ls --json)" || { echo "${LAUNCHER:-sbx-up}: sbx ls failed, is sbx running?" >&2; exit 1; }
   command -v jq >/dev/null 2>&1 || { echo "${LAUNCHER:-sbx-up}: jq not found (part of macOS 15+)" >&2; exit 1; }
   list="$(jq -c '. // [] | if type == "array" and all(.[]; type == "object") then . else error end' \
     <<<"$list" 2>/dev/null)" || { echo "${LAUNCHER:-sbx-up}: cannot read sbx ls --json output" >&2; exit 1; }
