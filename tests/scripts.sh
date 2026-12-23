@@ -112,6 +112,78 @@ cat > "$tmp/bin/chflags" <<'STUB'
 echo "$*" >> "$HOME/flags"
 STUB
 chmod +x "$tmp/bin/"*
+# A private fixture repo stands in for the host-only clone. No installs in the real HOME.
+(
+  export HOME="$tmp/Host User"
+  dest="$HOME/.local/bin"
+  current="$HOME/.local/share/sbx-templates/current"
+  mkdir -p "$dest" "$tmp/source/bin" "$tmp/source/scripts" "$tmp/source/host" "$tmp/project"
+  cp -R lib agents shell-base personal project-template addons "$tmp/source/"
+  cp host/shortcuts.fish "$tmp/source/host/"
+  cp scripts/{install-host.py,export-work.sh} "$tmp/source/scripts/"
+  cp bin/sbx-{up,work,gh-token} "$tmp/source/bin/"
+  cd "$tmp/source"
+  git init -q
+  git config user.name test
+  git config user.email test@example.invalid
+  git add .
+  git commit -qm first
+  first=$(git rev-parse HEAD)
+  install_host() { python3 -I scripts/install-host.py "$@"; }
+
+  # Migrate both an old standalone copy and a link into the checkout, only on request.
+  echo previous > "$dest/sbx-up"
+  ln -s "$PWD/bin/sbx-work" "$dest/sbx-work"
+  ln -s "$PWD/bin/sbx-gh-token" "$dest/sbx-gh-token"
+  if install_host 2>"$tmp/error"; then exit 1; fi
+  grep -q -- '--replace' "$tmp/error"
+  grep -qx previous "$dest/sbx-up"
+  test ! -e "$current"
+  echo 'exit 99' > lib/sandbox.sh
+  touch personal/private-file
+  install_host --replace
+  grep -qx previous "$dest"/.sbx-up.bak-*
+  test -L "$dest"/.sbx-work.bak-*
+  test -L "$dest"/.sbx-gh-token.bak-*
+  test ! "$dest/sbx-gh-token" -ef "$PWD/bin/sbx-gh-token"
+  cmp bin/sbx-gh-token "$dest/sbx-gh-token"
+  test ! -e "$current/personal/private-file"
+  cmp "$root/lib/sandbox.sh" "$current/lib/sandbox.sh"
+  test "$(cat "$current/REVISION")" = "$first"
+  old=$(cd -P "$current" && pwd)
+  export SBX_TEMPLATES_DIR=$PWD
+  "$dest/sbx-up" -y all +orch +brain "$tmp/project"
+  grep -Fq -- "--kit $old/personal --kit $old/addons/orch --kit $old/addons/brain" "$HOME/calls"
+  "$dest/sbx-work" -y shell "$tmp/project"
+  grep -Fq -- "work--project-shell $old/shell-base" "$HOME/calls"
+  for dir in "$HOME" "$dest" "$current" "$old/agents"; do
+    if "$dest/sbx-up" -y shell "$dir" 2>"$tmp/error"; then exit 1; fi
+    grep -q 'overlapping' "$tmp/error"
+  done
+
+  "$dest/sbx-up" -n unlock "$HOME"
+
+  # An update switches all commands together and keeps the old version usable.
+  echo '# new' >> bin/sbx-up
+  git commit -qm second -- bin/sbx-up
+  install_host
+  test "$(cat "$current/REVISION")" = "$(git rev-parse HEAD)"
+  for name in sbx-up sbx-work sbx-gh-token; do test "$dest/$name" -ef "$current/bin/$name"; done
+  test "$(cat "$old/REVISION")" = "$first"
+  install_host --revision "$first"
+  test "$(cat "$current/REVISION")" = "$first"
+
+  # Reject a committed link out of a kit before changing the active release.
+  prior=$(readlink "$current")
+  ln -s "$tmp/source" personal/outside
+  git add personal/outside
+  git commit -qm unsafe
+  if install_host 2>"$tmp/error"; then exit 1; fi
+  grep -q 'unsafe entry' "$tmp/error"
+  test "$(readlink "$current")" = "$prior"
+  "$dest/sbx-up" -n shell "$tmp/project" >/dev/null
+)
+
 # The exported launcher has only the shared base, official agents and shared code.
 (
   out="$tmp/work kit"
@@ -276,6 +348,9 @@ mkdir -p "$tmp/p"/{notes,lib,hub/sub,hub2,wrepo/.git/hooks,deep/x/.git,"a,b","a 
   "$tmp/Library/x" "$tmp/p/outer/tpl"
 ln -s notes "$tmp/p/link"
 ln -s "$root/shell-base" "$tmp/p/outer/tpl/shell-base"
+mkdir "$tmp/p/outer/tpl/bin"
+cp bin/sbx-up "$tmp/p/outer/tpl/bin/"
+ln -s "$root/lib" "$tmp/p/outer/tpl/lib"
 ln -s "$root/agents" "$tmp/p/outer/tpl/agents"
 ln -s "$root/personal" "$tmp/p/outer/tpl/personal"
 p=$(cd -P "$tmp/p" && pwd)
@@ -319,9 +394,9 @@ for cmd in "sealed shell" "kit" "unlock" "rebuild-open" "reopen"; do
 done
 # The hub case: a read-only mount may contain sandbox-templates and the project, not read-write.
 : > "$tmp/calls"
-SBX_TEMPLATES_DIR="$tmp/p/outer/tpl" bin/sbx-up -y -m "$tmp/p/outer" shell "$tmp/p/hub"
+"$tmp/p/outer/tpl/bin/sbx-up" -y -m "$tmp/p/outer" shell "$tmp/p/hub"
 grep -q " $p/hub $p/outer:ro -- -l$" "$tmp/calls"
-SBX_TEMPLATES_DIR="$tmp/p/outer/tpl" refuse -m "$tmp/p/outer:rw" shell "$tmp/p/hub"
+if "$tmp/p/outer/tpl/bin/sbx-up" -y -m "$tmp/p/outer:rw" shell "$tmp/p/hub" 2>"$tmp/error"; then exit 1; fi
 grep -q 'contains sandbox-templates' "$tmp/error"
 printf '%s\n' "$p/notes:ro" "$p/lib" > "$XDG_STATE_HOME/sbx-up/mounts/hub-shell"
 # Reuse: sbx must list exactly the project and the recorded mounts; other -m only warns.

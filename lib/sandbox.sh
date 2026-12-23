@@ -62,6 +62,16 @@ set_lock() {
   local flag="$1" project="$2" paths=() path
   [ -d "$project" ] || { echo "${LAUNCHER:-sbx-up}: not a directory: $project" >&2; exit 1; }
   project="$(cd -P "$project" && pwd)"
+  # Never give a sandbox write access to the installed commands or release store.
+  if [ "$flag" = uchg ]; then
+    local protected
+    for protected in "$HOME/.local/bin" "$HOME/.local/share/sbx-templates"; do
+      if [ -d "$protected" ] && { inside "$project" "$protected" || contains "$project" "$protected"; }; then
+        echo "$LAUNCHER: refusing workspace overlapping $protected" >&2
+        exit 1
+      fi
+    done
+  fi
   for path in .git "${LOCK_PATHS[@]}"; do
     if [ -L "$project/$path" ]; then
       echo "${LAUNCHER:-sbx-up}: refusing symlink at $project/$path" >&2

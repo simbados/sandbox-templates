@@ -6,7 +6,7 @@ Full details: `sbx-up -h`.
 
 ## Work sandboxes
 
-Run `bin/sbx-work` directly or export a standalone copy from this checkout on the Mac.
+The [Mac installation](#mac-installation) includes `sbx-work`. For work only, export from a trusted host-only clone instead.
 The export needs a new directory. Keep it outside mounted workspaces.
 
 ```fish
@@ -56,7 +56,7 @@ sbx-up unlock                # unlock .git/hooks, .git/config, .sbx-kits (relock
 
 ## Shortcuts (fish)
 
-Copy them from [`host/shortcuts.fish`](host/shortcuts.fish) into `~/.config/fish/config.fish`.
+Copy them from `~/.local/share/sbx-templates/current/host/shortcuts.fish` into `~/.config/fish/config.fish`.
 
 | | |
 |---|---|
@@ -75,7 +75,7 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
 
 ## Good to know
 
-- **After `git pull` here or an edit in `.sbx-kits/`:** `sbx-up -r <flavor>` (e.g. `-r all`). A sandbox keeps the kits it was
+- **After installing an update or an edit in `.sbx-kits/`:** `sbx-up -r <flavor>` (e.g. `-r all`). A sandbox keeps the kits it was
   created with; anything installed by hand in it is gone after a rebuild.
 - **A rebuild keeps** published ports and agent conversations, never logins. Running servers don't
   survive: put them in the project mixin as `startup` hooks
@@ -101,14 +101,68 @@ start in `~/.config/sbx-up/addons` (a new add-on needs `-r`):
 brain's hooks show the open tasks when a session starts and ask once per commit to update them.
 Claude Code and Codex get them; agy gets only the skill text (its hook format isn't documented).
 
-## Setup (once)
+## Mac installation
 
-1. `sbx version` works; clone this repo, e.g. to `~/projects/sandbox-templates`.
-2. `mkdir -p ~/.local/bin && ln -s ~/projects/sandbox-templates/bin/sbx-up ~/.local/bin/sbx-up`
-   (a symlink, not a copy); `~/.local/bin` must be on `PATH`. Check: `sbx-up -n shell`.
-3. `sbx settings set model.server.enabled false && sbx daemon restart`
-4. Optional: `sbx secret set anthropic` (else `/login` in Claude Code).
-5. Per project: `sbx-up kit`, then commit `.sbx-kits/`.
+Use Git, Python 3, jq and a working `sbx version`. Keep the installer, release store and
+`~/.local/bin` outside all sandbox mounts. A sandbox that can edit a launcher or its library
+can run code on your Mac. Never run the installer from a sandbox-writable checkout.
+
+Remove the development checkout's `bin` from your fish PATH and any old `SBX_TEMPLATES_DIR` setting.
+Make a separate host-only clone and check the full commit ID against the reviewed revision.
+
+```fish
+git clone https://github.com/simbados/sandbox-templates.git ~/.local/share/sbx-templates/source
+cd ~/.local/share/sbx-templates/source
+git log -1 --format='%H %s'
+```
+
+For a fresh install run `python3 -I scripts/install-host.py`. To migrate a copied launcher
+or old symlink, inspect the entries first. The installer prints the hidden backup paths.
+
+```fish
+ls -l ~/.local/bin/sbx-up ~/.local/bin/sbx-work ~/.local/bin/sbx-gh-token
+python3 -I scripts/install-host.py --replace
+```
+
+The install includes the Keychain helper `sbx-gh-token`. It never runs the helper or configures secrets.
+Check which commands fish will run and preview from a project you trust.
+Personal launches load project kits, which can run install commands.
+
+```fish
+fish_add_path --move --prepend ~/.local/bin
+type -a sbx-up sbx-work sbx-gh-token
+cd ~/projects/shop
+sbx-up -n shell
+```
+
+### Updates and rollback
+
+All three commands use one release under `~/.local/share/sbx-templates/current`.
+Installation copies committed files only. It leaves existing sandboxes and old releases alone.
+Record the previous ID, fetch and inspect the new revision.
+
+```fish
+cd ~/.local/share/sbx-templates/source
+set previous (cat ../current/REVISION)
+git fetch origin
+git diff $previous origin/main
+git log -1 --format='%H %s' origin/main
+```
+
+After reviewing the changes, update the host-only clone and run its matching installer.
+
+```fish
+git merge --ff-only origin/main
+python3 -I scripts/install-host.py
+```
+
+To roll back in the same shell, run `python3 -I scripts/install-host.py --revision $previous`.
+
+### Personal setup
+
+1. `sbx settings set model.server.enabled false && sbx daemon restart`
+2. Optional: `sbx secret set anthropic` (else `/login` in Claude Code).
+3. Per project: `sbx-up kit`, then commit `.sbx-kits/`.
 
 ## Where things are
 

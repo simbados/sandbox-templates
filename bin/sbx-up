@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # sbx-up - start a project's sandbox, built from this repo's base kits plus the project's own mixins.
 #
-# Run on the host (where sbx is), from a project directory. Put this repo's bin/ on PATH, or
-# symlink this file into a directory on PATH; it finds the repo through its own location.
+# Run on the host from a project directory. Install with scripts/install-host.py from a trusted
+# host-only clone. Keep the installation and anything on PATH outside sandbox-writable checkouts.
 #
 #   sbx-up [-n] [-r] [-y] [-m PATH...] shell   [+ADDON...] [PATH] [-- ARGS...]  shell-base + personal + the project's .sbx-kits/
 #                                            mixins, opens bash
@@ -169,22 +169,16 @@ usage() {
   exit "${1:-2}"
 }
 
-# Follows symlinks to this script, then returns the repo root (the parent of bin/).
-#   /usr/local/bin/sbx-up -> ~/projects/sandbox-templates/bin/sbx-up
-#   => ~/projects/sandbox-templates
-repo_root() {
-  local src="${BASH_SOURCE[0]}" dir
-  while [ -L "$src" ]; do
-    dir="$(cd -P "$(dirname "$src")" && pwd)"
-    src="$(readlink "$src")"
-    case "$src" in /*) ;; *) src="$dir/$src" ;; esac
-  done
-  cd -P "$(dirname "$src")/.." && pwd
-}
-
-# Resolve the library relative to this launcher even with SBX_TEMPLATES_DIR.
+# Resolve once, including the host installation's current link. Rebuilds and
+# reattached tabs must keep using this release even if another shell updates it.
 LAUNCHER=sbx-up
-source "$(repo_root)/lib/sandbox.sh"
+launcher="$(realpath "${BASH_SOURCE[0]}")"
+REPO="$(dirname "$(dirname "$launcher")")"
+if [ ! -f "$REPO/lib/sandbox.sh" ]; then
+  echo "sbx-up: missing $REPO/lib/sandbox.sh. Install the complete bundle with scripts/install-host.py." >&2
+  exit 1
+fi
+source "$REPO/lib/sandbox.sh"
 
 # Terminals found by rebuild_open, one entry per index: where to type (TERM_SESSIONS is the Rex
 # session, empty for tmux; TERM_TARGETS the Rex block or tmux pane), the sbx process, the project
@@ -312,7 +306,7 @@ add_terminal() {
   fi
   TERM_SESSIONS+=("$session"); TERM_TARGETS+=("$target"); TERM_PIDS+=("$pid")
   TERM_CWDS+=("$cwd"); TERM_NAMES+=("$name"); TERM_ARGS+=("$cmd")
-  TERM_ATTACH+=("${attach:-sbx-up -y -C $cmd}")
+  TERM_ATTACH+=("${attach:-$(printf '%q' "$launcher") -y -C $cmd}")
 }
 
 # For an all or agent-list sandbox, prints " AGENT" when its sbx runs that agent's launch line
@@ -505,9 +499,9 @@ rebuild_open() {
       name="${TERM_NAMES[$i]}"
       case "$built$failed" in *" $name "*) continue ;; esac
       if [ "$built" = " " ] || [ -n "$DRY_RUN" ]; then
-        eval "\"\$0\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" || failed+="$name "
+        eval "\"\$launcher\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" || failed+="$name "
       else
-        eval "\"\$0\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" >"$logs/$name" 2>&1 &
+        eval "\"\$launcher\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" >"$logs/$name" 2>&1 &
         pids+=("$!:$name")
       fi
       built+="$name "
@@ -957,11 +951,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-REPO="${SBX_TEMPLATES_DIR:-$(repo_root)}"
 if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/agents" ] || [ ! -f "$REPO/personal/session.env" ]; then
   echo "sbx-up: missing shell-base/, agents/ or personal/ in $REPO." >&2
-  echo "  sbx-up finds them through its own location, so run it from the repo's bin/ (on PATH or" >&2
-  echo "  through a symlink), not from a copy, or set SBX_TEMPLATES_DIR to the repo." >&2
   exit 1
 fi
 
