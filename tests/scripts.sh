@@ -697,6 +697,15 @@ STUB
   grep -q 'block:2 .*sbx exec -it cooking-claude bash -l' "$tmp/tabs"
   grep -q 'block:4 .*sbx exec -it rehab-app-all codex resume' "$tmp/tabs"
   if grep -Eq 'work--|make --name|methods: info' "$tmp/plan" "$tmp/notices"; then exit 1; fi
+  grep -q '^kill -HUP 900001' "$tmp/plan"
+  # A tab's sbx ignores SIGTERM (it passes it on inside) but ends on SIGHUP, as on closing the tab.
+  source <(sed -n '/^wait_exit() {/,/^}/p' bin/sbx-up)
+  (trap "" TERM; exec sleep 30) & pid=$!
+  sleep 0.5  # let it ignore SIGTERM first
+  kill -TERM "$pid"; sleep 0.5; kill -0 "$pid"
+  kill -HUP "$pid"; wait_exit 20 "$pid"
+  ! wait_exit 1 $$ "$pid"  # this shell is still running
+  wait "$pid" 2>/dev/null || true
   # Exercise the post-reopen check too. Only the test shell sees the fake kill.
   bash -c 'kill() { [ "$1" != -0 ]; }; source bin/sbx-up -y reopen' 2>"$tmp/notices"
   test "$(grep -c '^send ' "$tmp/sent")" -eq 5
