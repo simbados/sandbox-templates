@@ -640,11 +640,12 @@ class EndToEnd(unittest.TestCase):
 
 
 def alive(pid):
-    """Running and not a zombie (in a container nobody may reap an orphan)."""
+    """Running, so neither a zombie (in a container nobody may reap an orphan) nor X: dead, shown
+    for a moment while a zombie is reaped."""
     stat = Path(f"/proc/{pid}/stat")
     if stat.parent.parent.exists() and Path("/proc/self").exists():
         try:
-            return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+            return stat.read_text().rsplit(")", 1)[1].split()[0] not in ("Z", "X")
         except OSError:
             return False
     try:
