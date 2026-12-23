@@ -182,10 +182,6 @@ repo_root() {
   cd -P "$(dirname "$src")/.." && pwd
 }
 
-# Resolve the library relative to this launcher even with SBX_TEMPLATES_DIR.
-LAUNCHER=sbx-up
-source "$(repo_root)/lib/sandbox.sh"
-
 # Terminals found by rebuild_open, one entry per index: where to type (TERM_SESSIONS is the Rex
 # session, empty for tmux; TERM_TARGETS the Rex block or tmux pane), the sbx process, the project
 # or sealed workspace, the sandbox and the sbx-up arguments that build and reattach it.
@@ -957,13 +953,28 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-REPO="${SBX_TEMPLATES_DIR:-$(repo_root)}"
+# Prefer matching launcher code even when the kit directory is overridden.
+# A standalone copy can load code from an explicitly trusted absolute repo path.
+LAUNCHER=sbx-up
+launcher_root="$(repo_root)"
+REPO="${SBX_TEMPLATES_DIR:-$launcher_root}"
+library="$launcher_root/lib/sandbox.sh"
+if [ ! -f "$library" ]; then
+  if [[ $REPO != /* ]] || [ ! -f "$REPO/lib/sandbox.sh" ]; then
+    echo "sbx-up: cannot find $library" >&2
+    echo "  Link sbx-up to the repo's bin/sbx-up or set SBX_TEMPLATES_DIR to its absolute repo path." >&2
+    exit 1
+  fi
+  library="$REPO/lib/sandbox.sh"
+fi
 if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/agents" ] || [ ! -f "$REPO/personal/session.env" ]; then
   echo "sbx-up: missing shell-base/, agents/ or personal/ in $REPO." >&2
   echo "  sbx-up finds them through its own location, so run it from the repo's bin/ (on PATH or" >&2
   echo "  through a symlink), not from a copy, or set SBX_TEMPLATES_DIR to the repo." >&2
   exit 1
 fi
+
+source "$library"
 
 SEALED=""
 SEALED_NAME=""

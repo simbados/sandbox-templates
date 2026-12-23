@@ -105,7 +105,10 @@ Claude Code and Codex get them; agy gets only the skill text (its hook format is
 
 1. `sbx version` works; clone this repo, e.g. to `~/projects/sandbox-templates`.
 2. `mkdir -p ~/.local/bin && ln -s ~/projects/sandbox-templates/bin/sbx-up ~/.local/bin/sbx-up`
-   (a symlink, not a copy); `~/.local/bin` must be on `PATH`. Check: `sbx-up -n shell`.
+   Keep `~/.local/bin` on `PATH`. Test with `sbx-up -n shell`.
+   A symlink keeps the launcher and library in sync. For a copied launcher, set
+   `set -gx SBX_TEMPLATES_DIR ~/projects/sandbox-templates` in `~/.config/fish/config.fish`. Use a trusted absolute
+   path because the launcher loads `lib/sandbox.sh` from there when its own copy is missing.
 3. `sbx settings set model.server.enabled false && sbx daemon restart`
 4. Optional: `sbx secret set anthropic` (else `/login` in Claude Code).
 5. Per project: `sbx-up kit`, then commit `.sbx-kits/`.

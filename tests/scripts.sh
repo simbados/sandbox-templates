@@ -112,6 +112,25 @@ cat > "$tmp/bin/chflags" <<'STUB'
 echo "$*" >> "$HOME/flags"
 STUB
 chmod +x "$tmp/bin/"*
+# A standalone copy can use an explicit repo. Never look for host code in the current project.
+(
+  unset SBX_TEMPLATES_DIR
+  mkdir -p "$tmp/local bin" "$tmp/untrusted"/{lib,shell-base,agents,personal}
+  touch "$tmp/untrusted/personal/session.env"
+  cp bin/sbx-up "$tmp/local bin/sbx-up"
+  ln -s "$root/bin/sbx-up" "$tmp/local bin/link"
+  ln -s link "$tmp/local bin/relative"
+  cd "$tmp/untrusted"
+  echo 'echo unexpected > "$HOME/sourced"; exit 1' > lib/sandbox.sh
+  "$tmp/local bin/sbx-up" --help 2>"$tmp/help"
+  if "$tmp/local bin/sbx-up" -n shell 2>"$tmp/error"; then exit 1; fi
+  grep -q SBX_TEMPLATES_DIR "$tmp/error"
+  if SBX_TEMPLATES_DIR=. "$tmp/local bin/sbx-up" -n shell 2>"$tmp/error"; then exit 1; fi
+  test ! -e "$HOME/sourced"
+  "$tmp/local bin/relative" -n shell > "$tmp/linked-plan"
+  SBX_TEMPLATES_DIR="$root" "$tmp/local bin/sbx-up" -n shell > "$tmp/copied-plan"
+  cmp "$tmp/linked-plan" "$tmp/copied-plan"
+)
 # The exported launcher has only the shared base, official agents and shared code.
 (
   out="$tmp/work kit"
