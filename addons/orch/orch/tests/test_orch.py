@@ -701,12 +701,14 @@ class Agents(unittest.TestCase):
     @spec("A8")
     def test_reviewer_does_not_inherit_claudecode(self):
         code = ("import json, os; print(json.dumps({'type': 'result', 'structured_output': "
-                "{'findings': [], 'cc': os.environ.get('CLAUDECODE')}}))")
+                "{'findings': [], 'cc': os.environ.get('CLAUDECODE'), "
+                "'skip_hooks': os.environ.get('BRAIN_SKIP_HOOKS')}}))")
         agent = {"name": "env", "parser": "claude", "command": [sys.executable, "-c", code]}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             r = ag.run(agent, "p", self.schema, tmp, tmp, 30)
         self.assertTrue(r["ok"], r)
         self.assertIsNone(r["answer"]["cc"])
+        self.assertEqual(r["answer"]["skip_hooks"], "1")
 
 
 class Review(unittest.TestCase):
