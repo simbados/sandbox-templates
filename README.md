@@ -66,6 +66,13 @@ Copy them from [`host/shortcuts.fish`](host/shortcuts.fish) into `~/.config/fish
 | `spp 8080` | publish a port of this project's sandbox (prefers `<project>-all`) |
 | `snet pypi.org` | allow hosts for this project's sandbox only |
 
+### Rebuilding open tabs
+
+Preview with `sr -n`. For personal sandboxes created with `sbx-up`, `sr` and `sup` recognize
+`se`, `se codex` and `se claude`. Shell tabs return to Bash. Agent tabs opened through `se`
+show a conversation picker because the process list lacks session IDs. Close tabs running
+other commands before rebuilding. Several tabs on one sandbox share one rebuild.
+
 ## Good to know
 
 - **After `git pull` here or an edit in `.sbx-kits/`:** `sbx-up -r <flavor>` (e.g. `-r all`). A sandbox keeps the kits it was
