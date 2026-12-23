@@ -38,27 +38,41 @@ list_pins() {
   local file
   while IFS= read -r file; do
     # FROM scratch is an empty base, not an image: nothing is pulled, so nothing to verify.
-    # Any --from= counts, on whatever line: an instruction can continue over several lines.
+    # Reads the file like BuildKit: continuation lines joined first, then the flags right after the
+    # instruction. Whatever is unclear is printed as a pin too, so it fails as unpinned: quotes or
+    # backslashes in a flag, and syntax/escape directives (another frontend image, another joining).
     awk -v f="$file" '
-      /^[[:space:]]*#/ { next }
-      {
-        for (i = 1; i <= NF; i++) {
-          ref = $i
-          if (ref ~ /^--from=/) sub(/^--from=/, "", ref)
-          else if (ref ~ /^--mount=/ && ref ~ /[=,"]from=/) { sub(/^.*[=,"]from=/, "", ref); sub(/,.*/, "", ref) }
-          else continue
-          gsub(/["\047]/, "", ref)
-          if (!(tolower(ref) in stage) && ref !~ /^[0-9]+$/) printf "%s:%d\t%s\n", f, NR, (ref == "" ? "(empty)" : ref)
+      function pin(ref) { printf "%s:%d\t%s\n", f, NR, (ref == "" ? "(empty)" : ref) }
+      function image(ref) { if (!(tolower(ref) in stage) && ref !~ /^[0-9]+$/) pin(ref) }
+      function instruction(line,   w, n, i, k, name, flag, opt, m, isfrom) {
+        n = split(line, w, /[[:space:]]+/); i = (w[1] == "" ? 2 : 1)
+        if (toupper(w[i]) == "ONBUILD") i++
+        name = toupper(w[i++])
+        if (name !~ /^(FROM|COPY|ADD|RUN)$/) return
+        for (; i <= n && w[i] ~ /^--/; i++) {
+          flag = w[i]
+          if (flag ~ /["\047\\]/) { pin("unclear:" flag); continue }
+          if (tolower(flag) ~ /^--from(=|$)/) image(substr(flag, 8))
+          else if (tolower(flag) ~ /^--mount=/) {
+            m = split(substr(flag, 9), opt, ",")
+            for (k = 1; k <= m; k++) if (tolower(opt[k]) ~ /^from(=|$)/) image(substr(opt[k], 6))
+          }
         }
+        if (name != "FROM") return
+        # A FROM inside a heredoc is only text, so no stage names count once a file uses heredocs.
+        if (toupper(w[i + 1]) == "AS" && !heredoc) stage[tolower(w[i + 2])] = 1
+        if (tolower(w[i]) != "scratch") pin(w[i])
       }
-      toupper($1) == "FROM" {
-        n = 2
-        if ($n ~ /^--platform=/) n++
-        ref = $n
-        if (toupper($(n + 1)) == "AS") stage[tolower($(n + 2))] = 1
-        if (tolower(ref) == "scratch") next
-        printf "%s:%d\t%s\n", f, NR, ref
-      }' "$file"
+      { sub(/\r$/, "") }
+      tolower($0) ~ /^[[:space:]]*(#|\/\/)[[:space:]]*(syntax|escape)[[:space:]]*=/ || /^[[:space:]]*\{[[:space:]]*"/ { pin("unclear:directive"); next }
+      /^[[:space:]]*(#|$)/ { next }
+      {
+        if (/<</) heredoc = 1
+        joined = joined $0
+        if (joined ~ /\\[[:space:]]*$/) { sub(/\\[[:space:]]*$/, "", joined); next }
+        instruction(joined); joined = ""
+      }
+      END { if (joined != "") instruction(joined) }' "$file"
   done < <(find "$1" \( -name .git -o -name .worktrees \) -prune -o -type f \
              \( -name '*.dockerfile' -o -name 'Dockerfile*' \) -print | sort)
   for file in "$1"/agents/*.ref; do

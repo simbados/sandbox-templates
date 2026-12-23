@@ -140,6 +140,10 @@ jobs:
             echo "sha_arm64=$(sed -nE 's/.*MISE_PLATFORM=linux-arm64; MISE_SHA256=([0-9a-f]{64}) .*/\1/p' "$DOCKERFILE")"
           } >> "$GITHUB_OUTPUT"
           git diff --name-only > changed_files.txt
+          if grep -vxE 'shell-base/(mise\.lock|shell-base\.dockerfile)' changed_files.txt; then
+            echo "::error::Unexpected generated files (listed above)"
+            exit 1
+          fi
           if [ -s changed_files.txt ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else

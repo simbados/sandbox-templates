@@ -19,7 +19,14 @@ for sha in "$SHA_X64" "$SHA_ARM64"; do
 done
 [ -n "$LOCK" ] || { echo "Empty lockfile" >&2; exit 1; }
 
-base64 -d <<< "$LOCK" > "$lock"
+# Where the lockfile downloads from: https host plus owner/repo. A refresh never changes that.
+#   url = "https://github.com/astral-sh/uv/releases/..."  =>  https://github.com/astral-sh/uv
+sources() { grep -oE '[a-z]+://[^"]*' "$1" | sed -E 's#^(https://github\.com/[^/]+/[^/]+|https://api\.github\.com/repos/[^/]+/[^/]+|[a-z]+://[^/]+).*#\1#' | sort -u; }
+new=$(mktemp)
+trap 'rm -f "$new"' EXIT
+base64 -d <<< "$LOCK" > "$new"
+[ "$(sources "$new")" = "$(sources "$lock")" ] || { echo "The lockfile has other download sources than before" >&2; exit 1; }
+cat "$new" > "$lock"
 sed -i -E "s/(MISE_PLATFORM=linux-x64; MISE_SHA256=)[0-9a-f]{64} /\\1${SHA_X64} /
            s/(MISE_PLATFORM=linux-arm64; MISE_SHA256=)[0-9a-f]{64} /\\1${SHA_ARM64} /" "$dockerfile"
 git diff --name-only > changed_files.txt

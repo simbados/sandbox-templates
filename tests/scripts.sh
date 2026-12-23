@@ -848,14 +848,32 @@ COPY \
   --from="evil/copy:latest" /x /x
 RUN --mount=type=bind,from=evil/mount,target=/x true
 RUN --mount=from=$IMG,target=/x true
+RUN --mount=type=bind,\
+from=evil/joined,target=/x true
+RUN --mount=type=bind,FROM=evil/upper,target=/x true
+RUN --mount=from=evil/first,target==from=build true
+COPY --fr\
+# a comment does not end the line
+om=evil/split /x /x
+RUN --mount='from=evil/q,target=/x' true
+RUN curl --proto '=https' --from=not/a-flag
 EOF
+printf 'FROM scratch AS real\nRUN <<E\nFROM scratch AS busybox\nE\nCOPY --from=busybox /x /x\n' > "$tmp/images/y.dockerfile"
+printf '# syntax=evil/frontend\nFROM scratch\n' > "$tmp/images/z.dockerfile"
 (
   source <(sed -n '/^list_pins() {/,/^}/p' .github/scripts/verify-image-signatures.sh)
   test "$(list_pins "$tmp/images" | cut -f2)" = 'sbx/shell:1@sha256:aa
 early
-evil/copy:latest
+unclear:--from="evil/copy:latest"
 evil/mount
-$IMG'
+$IMG
+evil/joined
+evil/upper
+evil/first
+evil/split
+unclear:--mount='"'"'from=evil/q,target=/x'"'"'
+busybox
+unclear:directive'
 )
 
 # The write token never meets third-party actions or scripts from the PR.
@@ -872,18 +890,23 @@ fresh_pr() {
   git -C "$tmp/pr" init -q; git -C "$tmp/pr" add .
   git -C "$tmp/pr" -c user.name=test -c user.email=test@example.invalid commit -qm pr
 }
-apply_pins() { (cd "$tmp/pr" && env LOCK="$(echo new | base64)" SHA_X64="$x64" SHA_ARM64="$arm64" "$@" bash "$root/scripts/apply_refreshed_pins.sh" 2>/dev/null); }
+apply_pins() { (cd "$tmp/pr" && env LOCK="$(base64 < "$tmp/lock" | tr -d '\n')" SHA_X64="$x64" SHA_ARM64="$arm64" "$@" bash "$root/scripts/apply_refreshed_pins.sh" 2>/dev/null); }
+sed 's/^checksum = .*/checksum = "sha256:new"/' shell-base/mise.lock > "$tmp/lock"
+echo '# refreshed' >> "$tmp/lock"
 fresh_pr
 apply_pins
 test "$(cat "$tmp/pr/changed_files.txt")" = 'shell-base/mise.lock
 shell-base/shell-base.dockerfile'
-test "$(cat "$tmp/pr/shell-base/mise.lock")" = new
+cmp "$tmp/pr/shell-base/mise.lock" "$tmp/lock"
 grep -q "linux-x64; MISE_SHA256=$x64 ;;" "$tmp/pr/shell-base/shell-base.dockerfile"
 grep -q "linux-arm64; MISE_SHA256=$arm64 ;;" "$tmp/pr/shell-base/shell-base.dockerfile"
 fresh_pr
 for bad in SHA_X64='x/;e touch pwned;#' SHA_ARM64= LOCK= LOCK='%%'; do
   if apply_pins "$bad"; then echo "applied $bad" >&2; exit 1; fi
 done
+sed 's#https://github.com/[^/]*/#https://github.com/evil/#' "$tmp/lock" > "$tmp/evil-lock"
+! cmp -s "$tmp/lock" "$tmp/evil-lock"
+if apply_pins LOCK="$(base64 < "$tmp/evil-lock" | tr -d '\n')"; then echo "accepted another download source" >&2; exit 1; fi
 echo safe > "$tmp/target"
 fresh_pr; ln -sf "$tmp/target" "$tmp/pr/shell-base/mise.lock"
 if apply_pins; then echo "wrote through a symlink" >&2; exit 1; fi
