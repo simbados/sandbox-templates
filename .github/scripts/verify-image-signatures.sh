@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# verify-image-signatures.sh - verify every pinned Docker image (FROM lines in *.dockerfile and
-# Dockerfile*, and the repo:tag@digest line in agents/*.ref) is signed by Docker Hardened Images.
+# verify-image-signatures.sh - verify every pinned Docker image (FROM, COPY --from and RUN
+# --mount=from in *.dockerfile and Dockerfile*, and the repo:tag@digest line in agents/*.ref) is signed by Docker Hardened Images.
 #
 # A digest pin already makes the pull content-addressed; this checks the digest is Docker's own
 # image and not a look-alike. For each pin, one of the image's cosign signatures (OCI referrers on
@@ -22,7 +22,8 @@
 set -euo pipefail
 
 ROOT="${1:-.}"
-KEY="$ROOT/.github/keys/dhi.pub"
+# The key next to this script, not ROOT's: the checked files must not bring their own.
+KEY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/keys/dhi.pub"
 REGISTRY="https://registry-1.docker.io"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
@@ -30,18 +31,48 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 FAILED=0
 
 # Prints every pinned image reference as `<file>:<line>\t<ref>`, from FROM lines in Dockerfiles
-# (FROM scratch skipped) and from agents/*.ref (comment, `launch:` and `resume:` lines skipped).
+# (FROM scratch skipped), images used directly with --from= or --mount=...,from= (earlier build
+# stages skipped; an unpinned one or a variable fails later) and from agents/*.ref (comment, `launch:` and `resume:` lines skipped).
 #   list_pins .  =>  ./shell-base/shell-base.dockerfile:4	sbx/shell:1.1.0@sha256:c787...
 list_pins() {
   local file
   while IFS= read -r file; do
     # FROM scratch is an empty base, not an image: nothing is pulled, so nothing to verify.
-    awk -v f="$file" 'toupper($1) == "FROM" {
-      ref = $2
-      if (ref ~ /^--platform=/) ref = $3
-      if (tolower(ref) == "scratch") next
-      printf "%s:%d\t%s\n", f, NR, ref
-    }' "$file"
+    # Reads the file like BuildKit: continuation lines joined first, then the flags right after the
+    # instruction. Whatever is unclear is printed as a pin too, so it fails as unpinned: quotes or
+    # backslashes in a flag, and syntax/escape directives (another frontend image, another joining).
+    awk -v f="$file" '
+      function pin(ref) { printf "%s:%d\t%s\n", f, NR, (ref == "" ? "(empty)" : ref) }
+      function image(ref) { if (!(tolower(ref) in stage) && ref !~ /^[0-9]+$/) pin(ref) }
+      function instruction(line,   w, n, i, k, name, flag, opt, m, isfrom) {
+        n = split(line, w, /[[:space:]]+/); i = (w[1] == "" ? 2 : 1)
+        if (toupper(w[i]) == "ONBUILD") i++
+        name = toupper(w[i++])
+        if (name !~ /^(FROM|COPY|ADD|RUN)$/) return
+        for (; i <= n && w[i] ~ /^--/; i++) {
+          flag = w[i]
+          if (flag ~ /["\047\\]/) { pin("unclear:" flag); continue }
+          if (tolower(flag) ~ /^--from(=|$)/) image(substr(flag, 8))
+          else if (tolower(flag) ~ /^--mount=/) {
+            m = split(substr(flag, 9), opt, ",")
+            for (k = 1; k <= m; k++) if (tolower(opt[k]) ~ /^from(=|$)/) image(substr(opt[k], 6))
+          }
+        }
+        if (name != "FROM") return
+        # A FROM inside a heredoc is only text, so no stage names count once a file uses heredocs.
+        if (toupper(w[i + 1]) == "AS" && !heredoc) stage[tolower(w[i + 2])] = 1
+        if (tolower(w[i]) != "scratch") pin(w[i])
+      }
+      { sub(/\r$/, "") }
+      tolower($0) ~ /^[[:space:]]*(#|\/\/)[[:space:]]*(syntax|escape)[[:space:]]*=/ || /^[[:space:]]*\{[[:space:]]*"/ { pin("unclear:directive"); next }
+      /^[[:space:]]*(#|$)/ { next }
+      {
+        if (/<</) heredoc = 1
+        joined = joined $0
+        if (joined ~ /\\[[:space:]]*$/) { sub(/\\[[:space:]]*$/, "", joined); next }
+        instruction(joined); joined = ""
+      }
+      END { if (joined != "") instruction(joined) }' "$file"
   done < <(find "$1" \( -name .git -o -name .worktrees \) -prune -o -type f \
              \( -name '*.dockerfile' -o -name 'Dockerfile*' \) -print | sort)
   for file in "$1"/agents/*.ref; do

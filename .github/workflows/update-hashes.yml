@@ -20,9 +20,9 @@ concurrency:
 
 jobs:
   verify-action-shas:
-    # Gate update-hashes BEFORE any third-party action (even actions/checkout) runs with
-    # contents:write / statuses:write. Uses only git in a run: step so a bumped pin cannot
-    # execute before it is verified against its upstream repository.
+    # Gate update-hashes BEFORE any third-party action (even actions/checkout) runs. Uses only git
+    # in a run: step so a bumped pin cannot execute before it is verified against its upstream
+    # repository.
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'renovate[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -40,6 +40,9 @@ jobs:
       - name: Verify pinned Action SHAs against upstream repositories
         run: bash .github/scripts/verify-action-shas.sh
 
+  # Runs third-party actions, mise and the PR's tests, so its token can only read: on a Renovate PR
+  # that bumps an action, the new version runs here before anyone has reviewed it. The publish job
+  # below, which can write, gets nothing from here but the outputs.
   update-hashes:
     needs: verify-action-shas
     timeout-minutes: 30
@@ -52,16 +55,18 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.user.login == 'renovate[bot]'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      # commit_via_api.sh marks its own commit as passed (see there)
-      statuses: write
+      contents: read
+    outputs:
+      changed: ${{ steps.result.outputs.changed }}
+      lock: ${{ steps.result.outputs.lock }}
+      sha_x64: ${{ steps.result.outputs.sha_x64 }}
+      sha_arm64: ${{ steps.result.outputs.sha_arm64 }}
     steps:
       - name: Checkout PR branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # Don't leave the contents:write token in .git/config while the steps below run mise and
-          # fetch release metadata. Nothing here pushes with git; commit_via_api.sh uses GH_TOKEN.
+          # Nothing here pushes, so don't leave the token in .git/config.
           persist-credentials: false
 
       - name: Install mise
@@ -72,6 +77,8 @@ jobs:
           # gates the age of the tools mise then installs. Without this, the step
           # would just install whatever mise release is currently latest.
           minimum_release_age: 7d
+          # Nothing from an earlier run: the lockfile is made from fresh downloads.
+          cache: false
 
       - name: Refresh mise lockfiles
         # Re-resolves checksums/URLs for the currently-configured (exact-pinned) versions in each
@@ -123,8 +130,20 @@ jobs:
       - name: Collect changed files
         id: result
         # Covers the mise.lock and MISE_SHA256 refreshes above; empty means nothing needs committing.
+        # Before the tests, which run code from the PR.
         run: |
+          set -euo pipefail
+          DOCKERFILE=shell-base/shell-base.dockerfile
+          {
+            echo "lock=$(base64 -w0 shell-base/mise.lock)"
+            echo "sha_x64=$(sed -nE 's/.*MISE_PLATFORM=linux-x64; MISE_SHA256=([0-9a-f]{64}) .*/\1/p' "$DOCKERFILE")"
+            echo "sha_arm64=$(sed -nE 's/.*MISE_PLATFORM=linux-arm64; MISE_SHA256=([0-9a-f]{64}) .*/\1/p' "$DOCKERFILE")"
+          } >> "$GITHUB_OUTPUT"
           git diff --name-only > changed_files.txt
+          if grep -vxE 'shell-base/(mise\.lock|shell-base\.dockerfile)' changed_files.txt; then
+            echo "::error::Unexpected generated files (listed above)"
+            exit 1
+          fi
           if [ -s changed_files.txt ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
@@ -140,22 +159,56 @@ jobs:
           python3 -m unittest discover -s addons/orch/orch/tests
           python3 -m unittest discover -s addons/brain/tests
 
-      - name: Commit corrected hashes and Dockerfiles via GitHub API
-        # Goes through the Git Data API instead of `git commit`/`git push` so
-        # the resulting commit shows up as "Verified" on GitHub (GitHub signs
-        # commits it creates via its own API; a plain CLI commit pushed with
-        # GITHUB_TOKEN does not get a signature, so it shows as unverified).
-        if: steps.result.outputs.changed == 'true' && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
-          BRANCH: ${{ github.event.pull_request.head.ref }}
-        run: bash scripts/commit_via_api.sh
-
       - name: Fail if pins or generated Dockerfiles drifted outside a PR
         if: steps.result.outputs.changed == 'true' && github.event_name != 'pull_request'
         run: |
           echo "::error::Pinned hashes or generated Dockerfiles drifted from source:"
           cat changed_files.txt
           exit 1
+
+  publish:
+    # The only job that can write. It runs no third-party action and no script from the PR: the
+    # scripts come from the base branch, the PR's files are only data.
+    needs: update-hashes
+    if: >-
+      needs.update-hashes.outputs.changed == 'true' && github.event_name == 'pull_request' &&
+      github.event.pull_request.user.login == 'renovate[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      # commit_via_api.sh marks its own commit as passed (see there)
+      statuses: write
+    steps:
+      - name: Fetch scripts from the base branch and the PR's files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          for part in "trusted $BASE_SHA" "pr $HEAD_SHA"; do
+            read -r dir sha <<< "$part"
+            git init -q "$dir"
+            git -C "$dir" fetch --quiet --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$sha"
+            git -C "$dir" checkout --quiet FETCH_HEAD
+          done
+
+      - name: Commit the refreshed pins via GitHub API
+        # Goes through the Git Data API instead of `git commit`/`git push` so
+        # the resulting commit shows up as "Verified" on GitHub (GitHub signs
+        # commits it creates via its own API; a plain CLI commit pushed with
+        # GITHUB_TOKEN does not get a signature, so it shows as unverified).
+        working-directory: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          LOCK: ${{ needs.update-hashes.outputs.lock }}
+          SHA_X64: ${{ needs.update-hashes.outputs.sha_x64 }}
+          SHA_ARM64: ${{ needs.update-hashes.outputs.sha_arm64 }}
+        run: |
+          set -euo pipefail
+          bash ../trusted/scripts/apply_refreshed_pins.sh
+          bash ../trusted/scripts/commit_via_api.sh

@@ -835,7 +835,86 @@ echo '  - uses: docker://registry.example.invalid/tool:latest' > "$tmp/.github/w
 if bash .github/scripts/verify-action-shas.sh "$tmp" > "$tmp/result" 2>&1; then exit 1; fi
 grep -q 'unsupported container action' "$tmp/result"
 
+# Images used without FROM are pins too. Earlier stages and comments are not.
+mkdir -p "$tmp/images"
+cat > "$tmp/images/x.dockerfile" <<'EOF'
+FROM --platform=linux/arm64 sbx/shell:1@sha256:aa AS Build
+# COPY --from=comment/image /x /x
+COPY --from=early /x /x
+FROM scratch AS early
+COPY --chmod=0755 --from=build /x /x
+COPY --from=0 /x /x
+COPY \
+  --from="evil/copy:latest" /x /x
+RUN --mount=type=bind,from=evil/mount,target=/x true
+RUN --mount=from=$IMG,target=/x true
+RUN --mount=type=bind,\
+from=evil/joined,target=/x true
+RUN --mount=type=bind,FROM=evil/upper,target=/x true
+RUN --mount=from=evil/first,target==from=build true
+COPY --fr\
+# a comment does not end the line
+om=evil/split /x /x
+RUN --mount='from=evil/q,target=/x' true
+RUN curl --proto '=https' --from=not/a-flag
+EOF
+printf 'FROM scratch AS real\nRUN <<E\nFROM scratch AS busybox\nE\nCOPY --from=busybox /x /x\n' > "$tmp/images/y.dockerfile"
+printf '# syntax=evil/frontend\nFROM scratch\n' > "$tmp/images/z.dockerfile"
+(
+  source <(sed -n '/^list_pins() {/,/^}/p' .github/scripts/verify-image-signatures.sh)
+  test "$(list_pins "$tmp/images" | cut -f2)" = 'sbx/shell:1@sha256:aa
+early
+unclear:--from="evil/copy:latest"
+evil/mount
+$IMG
+evil/joined
+evil/upper
+evil/first
+evil/split
+unclear:--mount='"'"'from=evil/q,target=/x'"'"'
+busybox
+unclear:directive'
+)
+
+# The write token never meets third-party actions or scripts from the PR.
+sed -n '/^  publish:/,$p' .github/workflows/update-hashes.yml > "$tmp/publish"
+test "$(grep -c ': write' .github/workflows/update-hashes.yml)" -eq "$(grep -c ': write' "$tmp/publish")"
+grep -q ': write' "$tmp/publish"
+if grep -nE '^[ -]*uses:|bash (\./)?(scripts|tests|\.github)/' "$tmp/publish"; then echo "publish must only run base branch scripts" >&2; exit 1; fi
+
+# Refreshed pins reach only the two pinned files, and only as valid values.
+x64=$(printf 'a%.0s' {1..64}) arm64=$(printf 'b%.0s' {1..64})
+fresh_pr() {
+  rm -rf "$tmp/pr"; mkdir -p "$tmp/pr/shell-base"
+  cp shell-base/{mise.lock,shell-base.dockerfile} "$tmp/pr/shell-base/"
+  git -C "$tmp/pr" init -q; git -C "$tmp/pr" add .
+  git -C "$tmp/pr" -c user.name=test -c user.email=test@example.invalid commit -qm pr
+}
+apply_pins() { (cd "$tmp/pr" && env LOCK="$(base64 < "$tmp/lock" | tr -d '\n')" SHA_X64="$x64" SHA_ARM64="$arm64" "$@" bash "$root/scripts/apply_refreshed_pins.sh" 2>/dev/null); }
+sed 's/^checksum = .*/checksum = "sha256:new"/' shell-base/mise.lock > "$tmp/lock"
+echo '# refreshed' >> "$tmp/lock"
+fresh_pr
+apply_pins
+test "$(cat "$tmp/pr/changed_files.txt")" = 'shell-base/mise.lock
+shell-base/shell-base.dockerfile'
+cmp "$tmp/pr/shell-base/mise.lock" "$tmp/lock"
+grep -q "linux-x64; MISE_SHA256=$x64 ;;" "$tmp/pr/shell-base/shell-base.dockerfile"
+grep -q "linux-arm64; MISE_SHA256=$arm64 ;;" "$tmp/pr/shell-base/shell-base.dockerfile"
+fresh_pr
+for bad in SHA_X64='x/;e touch pwned;#' SHA_ARM64= LOCK= LOCK='%%'; do
+  if apply_pins "$bad"; then echo "applied $bad" >&2; exit 1; fi
+done
+sed 's#https://github.com/[^/]*/#https://github.com/evil/#' "$tmp/lock" > "$tmp/evil-lock"
+! cmp -s "$tmp/lock" "$tmp/evil-lock"
+if apply_pins LOCK="$(base64 < "$tmp/evil-lock" | tr -d '\n')"; then echo "accepted another download source" >&2; exit 1; fi
+echo safe > "$tmp/target"
+fresh_pr; ln -sf "$tmp/target" "$tmp/pr/shell-base/mise.lock"
+if apply_pins; then echo "wrote through a symlink" >&2; exit 1; fi
+test "$(cat "$tmp/target")" = safe
+
 # Simulate a refreshed lockfile. A failed gate must stop all API calls.
+mkdir -p "$tmp/trusted/scripts" "$tmp/trusted/.github/scripts"
+cp scripts/commit_via_api.sh "$tmp/trusted/scripts/"
 cd "$tmp"
 git init -q
 mkdir -p shell-base .github/scripts
@@ -846,8 +925,10 @@ export EXPECTED_SHA=$(git rev-parse HEAD)
 export BRANCH=refresh REPO=example/test
 echo updated > shell-base/mise.lock
 echo shell-base/mise.lock > changed_files.txt
-echo 'exit 0' > .github/scripts/verify-action-shas.sh
-echo 'exit 1' > .github/scripts/verify-image-signatures.sh
+# The PR's own copies must not run: they would let anything pass.
+printf 'touch "$HOME/pr-script-ran"\n' | tee .github/scripts/verify-action-shas.sh > .github/scripts/verify-image-signatures.sh
+echo 'exit 0' > trusted/.github/scripts/verify-action-shas.sh
+echo 'exit 1' > trusted/.github/scripts/verify-image-signatures.sh
 cat > bin/gh <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$HOME/api"
@@ -861,13 +942,14 @@ case "$2" in
 esac
 STUB
 chmod +x bin/gh
-if bash "$root/scripts/commit_via_api.sh"; then exit 1; fi
+if bash trusted/scripts/commit_via_api.sh; then exit 1; fi
 test ! -e api
-echo 'exit 0' > .github/scripts/verify-image-signatures.sh
-if bash "$root/scripts/commit_via_api.sh"; then exit 1; fi
+echo 'exit 0' > trusted/.github/scripts/verify-image-signatures.sh
+if bash trusted/scripts/commit_via_api.sh; then exit 1; fi
 grep -q "$EXPECTED_SHA" commit
 grep -q 'force=false' api
 if grep -q statuses api; then exit 1; fi
+test ! -e pr-script-ran
 
 # Exercise the real path lookup from below the checkout. Never contact GitHub.
 mkdir push
