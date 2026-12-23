@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# verify-image-signatures.sh - verify every pinned Docker image (FROM lines in *.dockerfile and
-# Dockerfile*, and the repo:tag@digest line in agents/*.ref) is signed by Docker Hardened Images.
+# verify-image-signatures.sh - verify every pinned Docker image (FROM, COPY --from and RUN
+# --mount=from in *.dockerfile and Dockerfile*, and the repo:tag@digest line in agents/*.ref) is signed by Docker Hardened Images.
 #
 # A digest pin already makes the pull content-addressed; this checks the digest is Docker's own
 # image and not a look-alike. For each pin, one of the image's cosign signatures (OCI referrers on
@@ -22,7 +22,8 @@
 set -euo pipefail
 
 ROOT="${1:-.}"
-KEY="$ROOT/.github/keys/dhi.pub"
+# The key next to this script, not ROOT's: the checked files must not bring their own.
+KEY="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/keys/dhi.pub"
 REGISTRY="https://registry-1.docker.io"
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
@@ -30,18 +31,34 @@ trap 'rm -rf "$TMP_ROOT"' EXIT
 FAILED=0
 
 # Prints every pinned image reference as `<file>:<line>\t<ref>`, from FROM lines in Dockerfiles
-# (FROM scratch skipped) and from agents/*.ref (comment, `launch:` and `resume:` lines skipped).
+# (FROM scratch skipped), images used directly with --from= or --mount=...,from= (earlier build
+# stages skipped; an unpinned one or a variable fails later) and from agents/*.ref (comment, `launch:` and `resume:` lines skipped).
 #   list_pins .  =>  ./shell-base/shell-base.dockerfile:4	sbx/shell:1.1.0@sha256:c787...
 list_pins() {
   local file
   while IFS= read -r file; do
     # FROM scratch is an empty base, not an image: nothing is pulled, so nothing to verify.
-    awk -v f="$file" 'toupper($1) == "FROM" {
-      ref = $2
-      if (ref ~ /^--platform=/) ref = $3
-      if (tolower(ref) == "scratch") next
-      printf "%s:%d\t%s\n", f, NR, ref
-    }' "$file"
+    # Any --from= counts, on whatever line: an instruction can continue over several lines.
+    awk -v f="$file" '
+      /^[[:space:]]*#/ { next }
+      {
+        for (i = 1; i <= NF; i++) {
+          ref = $i
+          if (ref ~ /^--from=/) sub(/^--from=/, "", ref)
+          else if (ref ~ /^--mount=/ && ref ~ /[=,"]from=/) { sub(/^.*[=,"]from=/, "", ref); sub(/,.*/, "", ref) }
+          else continue
+          gsub(/["\047]/, "", ref)
+          if (!(tolower(ref) in stage) && ref !~ /^[0-9]+$/) printf "%s:%d\t%s\n", f, NR, (ref == "" ? "(empty)" : ref)
+        }
+      }
+      toupper($1) == "FROM" {
+        n = 2
+        if ($n ~ /^--platform=/) n++
+        ref = $n
+        if (toupper($(n + 1)) == "AS") stage[tolower($(n + 2))] = 1
+        if (tolower(ref) == "scratch") next
+        printf "%s:%d\t%s\n", f, NR, ref
+      }' "$file"
   done < <(find "$1" \( -name .git -o -name .worktrees \) -prune -o -type f \
              \( -name '*.dockerfile' -o -name 'Dockerfile*' \) -print | sort)
   for file in "$1"/agents/*.ref; do

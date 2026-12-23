@@ -5,10 +5,14 @@
 # plain CLI commit pushed with GITHUB_TOKEN, which shows as unverified even
 # though the push itself is authenticated.
 #
+# Runs in the PR checkout, but from a checkout of the base branch, so nothing from the PR is
+# executed with the write token: the verify scripts are the ones next to this script.
+#
 # Requires: gh (authenticated via GH_TOKEN/GITHUB_TOKEN), jq.
 # Env vars: REPO ("owner/repo"), BRANCH (branch to update), optional EXPECTED_SHA (PR head).
 set -euo pipefail
 
+TRUSTED="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RESULT_FILE="changed_files.txt"
 COMMIT_MESSAGE="[chore] refresh pinned release hashes"
 
@@ -42,8 +46,8 @@ done
 
 # GITHUB_TOKEN pushes do not trigger checks. Verify the generated inputs
 # before moving the branch or posting a status on the resulting commit.
-env -u GH_TOKEN -u GITHUB_TOKEN bash .github/scripts/verify-action-shas.sh
-env -u GH_TOKEN -u GITHUB_TOKEN bash .github/scripts/verify-image-signatures.sh
+env -u GH_TOKEN -u GITHUB_TOKEN bash "$TRUSTED/.github/scripts/verify-action-shas.sh" .
+env -u GH_TOKEN -u GITHUB_TOKEN bash "$TRUSTED/.github/scripts/verify-image-signatures.sh" .
 
 base_tree_sha=$(gh api "repos/$REPO/git/commits/$base_commit_sha" --jq '.tree.sha')
 
@@ -67,5 +71,8 @@ gh api "repos/$REPO/git/refs/heads/$BRANCH" -X PATCH -f sha="$new_commit_sha" -F
 # A push made with GITHUB_TOKEN starts no workflow, so the commit above would carry no checks and
 # Renovate (which automerges only when every check on the branch head has passed) would wait
 # forever. This run produced the commit after its own checks, so mark it as passed.
-gh api "repos/$REPO/statuses/$new_commit_sha" -f state=success -f context=update-hashes \
-  -f description="pinned hashes refreshed by this workflow" > /dev/null
+# "tests" too: the read-only job ran the same suites on these files, and main can require that check.
+for context in update-hashes tests; do
+  gh api "repos/$REPO/statuses/$new_commit_sha" -f state=success -f context="$context" \
+    -f description="pinned hashes refreshed and tested by this workflow" > /dev/null
+done
