@@ -6,6 +6,12 @@ for script in lib/sandbox.sh personal/config/{install-personal,compact-guidance,
   bash -n "$script"
 done
 
+# COPY --chmod also sets the mode of the folders it creates, and sbx lays them over the base's: a
+# 0644 file makes its folder unreadable for the agent. So mixins copy everything with 0755.
+if grep -HnE '^(COPY|ADD) ' personal/*.dockerfile addons/*/*.dockerfile | grep -v ':COPY --chmod=0755 '; then
+  echo "mixin files need COPY --chmod=0755 (it also applies to the folders COPY creates)" >&2; exit 1
+fi
+
 root=$PWD
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -89,6 +95,10 @@ else
   # PORTS_JSON: what port ls prints. HISTORY: what exec prints when saving (base64), followed by
   # its digest like the sandbox does; RAW_HISTORY: printed as it is (a cut transfer); FAIL_EXEC:
   # exec fails. A restoring exec (-i) records its stdin.
+  # FAIL_RM: rm fails for sandbox names matching this pattern.
+  if [[ $1 == rm && -n ${FAIL_RM:-} && $3 =~ ^($FAIL_RM)$ ]]; then exit 1; fi
+  # FAIL_CREATE: create fails for sandbox names matching this pattern.
+  if [[ $1 == create && -n ${FAIL_CREATE:-} && $* =~ --name\ ($FAIL_CREATE)\  ]]; then exit 1; fi
   case "$1 $2" in
     "port ls") echo "${PORTS_JSON:-[]}" ;;
     "exec "*)
@@ -492,14 +502,17 @@ test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":null,"sandbox_port":8
 test "$(port_specs <<<'[{"host_ip":"127.0.0.1","host_port":8000,"protocol":"tcp4"}]')" = -  # no sandbox port
 test "$(port_specs <<<'[{"host_port":8080,"sandbox_port":3000},{"what":1}]')" = $'8080:3000/tcp4\n-'
 # The sbx calls, one line each (the sh -c scripts span several lines).
-calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | cut -d' ' -f1-4; }
+# try--PID- becomes try--.
+calls() { grep -E '^(port|exec|rm|create|run) ' "$tmp/calls" | sed 's/try--[0-9]*-/try--/' | cut -d' ' -f1-4; }
 mkdir -p "$tmp/keep"
 keep=$(cd -P "$tmp/keep" && pwd)
 export EXISTING="keep-claude=$keep"
 : > "$tmp/calls"; rm -f "$tmp/restored"
 PORTS_JSON='[{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protocol":"tcp4"}]' HISTORY=aGlzdG9yeQ== \
   bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"
-test "$(calls)" = "port ls keep-claude --json
+test "$(calls)" = "create --name try--keep-claude --kit
+rm -f try--keep-claude
+port ls keep-claude --json
 exec --no-progress -u 1000
 rm -f keep-claude
 create --name keep-claude --kit
@@ -509,6 +522,35 @@ run --name keep-claude --"
 grep -qx 'run --name keep-claude -- -lc claude --permission-mode auto' "$tmp/calls"
 test "$(head -n 1 "$tmp/restored")" = aGlzdG9yeQ==
 grep -q '^sha256:[0-9a-f]\{64\}$' "$tmp/restored"
+# The test build gets the same kits and folders as the real one.
+test "$(grep '^create --name try--' "$tmp/calls" | sed 's/try--[0-9]*-//')" = "$(grep '^create --name keep-claude ' "$tmp/calls")"
+# A new build that fails leaves the old sandbox alone.
+: > "$tmp/calls"
+if FAIL_CREATE='try--[0-9]*-keep-claude' bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt despite a failed test" >&2; exit 1; fi
+grep -q 'new build failed.*nothing removed' "$tmp/error2"
+if grep -qE '^(rm -f|create --name|run --name|port ls) keep-claude|^exec ' "$tmp/calls"; then echo "touched after a failed test" >&2; exit 1; fi
+test "$(calls | tail -n 1)" = 'rm -f try--keep-claude'
+# The test sandbox can't be removed: the old one stays too.
+: > "$tmp/calls"
+if FAIL_RM='try--.*' bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt next to a leftover test" >&2; exit 1; fi
+grep -q "test sandbox can't be removed.*sbx rm -f try--[0-9]*-keep-claude" "$tmp/error2"
+if grep -q ' keep-claude' "$tmp/calls"; then echo "touched next to a leftover test" >&2; exit 1; fi
+# -t only tests, -T skips the test.
+: > "$tmp/calls"
+bin/sbx-up -y -t claude "$keep" 2>/dev/null
+if grep -q ' keep-claude' "$tmp/calls"; then echo "-t touched the sandbox" >&2; exit 1; fi
+bin/sbx-up -y -T -b claude "$keep" 2>/dev/null
+test "$(grep -c '^create --name try--' "$tmp/calls")" -eq 1
+# If the real build still fails, a sandbox sbx still lists is named, not removed, and the next
+# start restores.
+: > "$tmp/calls"
+if FAIL_CREATE=keep-claude HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then exit 1; fi
+grep -q 'could not be created' "$tmp/error2"
+grep -q 'Remove it first: sbx rm -f keep-claude' "$tmp/error2"
+test "$(grep -c '^rm -f keep-claude' "$tmp/calls")" -eq 1  # the old one, before the build
+test -s "$XDG_STATE_HOME/sbx-up/restore/keep-claude/history"
+EXISTING='' bin/sbx-up -y claude "$keep" 2>/dev/null
+test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
 # The real archive scripts: save from one home, rebuild, restore into an emptied one; logins stay out.
 agent_home="$tmp/agent-home"
 mkdir -p "$agent_home/.claude/projects/-w" "$agent_home/.codex/sessions/2026" "$agent_home/.gemini/antigravity-cli/conversations"
@@ -544,7 +586,7 @@ for bad in FAIL_EXEC=1 RAW_HISTORY=aGlzdG9y RAW_HISTORY=$'aGk=\nsha256:000000000
   : > "$tmp/calls"
   if env "$bad" bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt despite $bad" >&2; exit 1; fi
   grep -q 'cannot save the agents.* stays as it is' "$tmp/error2"
-  if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed despite $bad" >&2; exit 1; fi
+  if grep -qE '^(rm -f|create --name|run --name) keep-' "$tmp/calls"; then echo "removed despite $bad" >&2; exit 1; fi
   test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude/history.new"
 done
 : > "$tmp/calls"
@@ -620,7 +662,7 @@ chmod +x "$tmp/bin/mv"
 : > "$tmp/calls"
 if FAIL_MV=history HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"; then echo "rebuilt after a failed rename" >&2; exit 1; fi
 grep -q 'cannot keep the saved conversations' "$tmp/error"
-if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed after a failed rename" >&2; exit 1; fi
+if grep -qE '^(rm -f|create --name|run --name) keep-' "$tmp/calls"; then echo "removed after a failed rename" >&2; exit 1; fi
 # Moving an earlier leftover aside fails the same way.
 mkdir -p "$XDG_STATE_HOME/sbx-up/restore/keep-claude"; echo aGk= > "$XDG_STATE_HOME/sbx-up/restore/keep-claude/history"
 : > "$tmp/calls"
@@ -631,7 +673,7 @@ exec "$real_mv" "\$@"
 STUB
 if FAIL_MV=keep-claude. HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"; then echo "rebuilt after a failed set-aside" >&2; exit 1; fi
 grep -q 'cannot move .* aside' "$tmp/error"
-if grep -qE '^(rm|create|run) ' "$tmp/calls"; then echo "removed after a failed set-aside" >&2; exit 1; fi
+if grep -qE '^(rm -f|create --name|run --name) keep-' "$tmp/calls"; then echo "removed after a failed set-aside" >&2; exit 1; fi
 rm -f "$tmp/bin/mv"; rm -rf "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
 # A fresh sealed start saves nothing, and moves what a kept one left pending aside.
 sdir="$XDG_STATE_HOME/sbx-up/restore/sealed-claude"
@@ -690,7 +732,10 @@ esac
 STUB
   chmod +x "$tmp/terminals/"*
   bin/sbx-up -n rebuild-open > "$tmp/plan" 2>"$tmp/notices"
-  test "$(grep -c '^sbx create ' "$tmp/plan")" -eq 3
+  test "$(grep -c '^sbx create ' "$tmp/plan")" -eq 6
+  test "$(grep -c '^sbx create --name try--' "$tmp/plan")" -eq 3
+  # Every test comes before the first tab is stopped.
+  if sed '1,/^kill /d' "$tmp/plan" | grep -q 'try--'; then exit 1; fi
   test "$(grep -c '^sbx rm -f rehab-app-all ' "$tmp/plan")" -eq 1
   grep '^rex send ' "$tmp/plan" | tr -d '\\' > "$tmp/tabs"
   test "$(wc -l < "$tmp/tabs")" -eq 5
@@ -710,6 +755,24 @@ STUB
   bash -c 'kill() { [ "$1" != -0 ]; }; source bin/sbx-up -y reopen' 2>"$tmp/notices"
   test "$(grep -c '^send ' "$tmp/sent")" -eq 5
   test -d "$tmp/rehab-app/.sbx-kits"
+  # One new build fails: its sandbox and tabs stay, the others are rebuilt. The fake kill logs.
+  open() { : > "$tmp/calls"; : > "$tmp/sent"; : > "$tmp/killed"
+    bash -c 'kill() { echo "$*" >> "$HOME/killed"; [ "$1" != -0 ]; }; source bin/sbx-up -y rebuild-open' 2>"$tmp/notices"; }
+  if FAIL_CREATE='try--[0-9]*-cooking-claude' open; then exit 1; fi
+  grep -q 'left as they are: cooking-claude' "$tmp/notices"
+  if grep -qE '^(rm -f|create --name) cooking-claude' "$tmp/calls"; then exit 1; fi
+  if grep -q 900002 "$tmp/killed" || grep -q cooking "$tmp/sent"; then exit 1; fi
+  grep -q '^-HUP 900001$' "$tmp/killed"
+  grep -q '^create --name rehab-app-all ' "$tmp/calls"
+  test "$(grep -c '^send ' "$tmp/sent")" -eq 4
+  # All fail: nothing is stopped or removed.
+  if FAIL_CREATE='try--[^ ]*' open; then exit 1; fi
+  test ! -s "$tmp/killed" && test ! -s "$tmp/sent"
+  if grep -E '^rm ' "$tmp/calls" | grep -qv ' try--'; then exit 1; fi
+  # Failing only after the test: the tab gets no command, the user gets the one to retry.
+  if FAIL_CREATE=cooking-claude open; then exit 1; fi
+  grep -q 'try again there: .* -y -C claude .*/cooking$' "$tmp/notices"
+  test "$(grep -c '^send ' "$tmp/sent")" -eq 4
   for cmd in '-it rehab-app-all make' '-i rehab-app-all make' '-it -u root rehab-app-all make'; do
     if OTHER_TAB="sbx exec $cmd" bin/sbx-up -n rebuild-open > "$tmp/plan" 2>"$tmp/notices"; then exit 1; fi
     grep -q 'nothing stopped' "$tmp/notices"
