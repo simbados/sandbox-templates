@@ -1,0 +1,12 @@
+#!/bin/bash
+# Runs as the agent once at creation. Keep any guidance already injected by sbx.
+set -eu
+cd /home/agent
+src=/usr/share/personal
+mkdir -p .config/git .config/helix
+cp "$src/gitconfig" .config/git/config
+cp "$src/config.toml" .config/helix/config.toml
+for file in .claude/AGENTS.md .codex/AGENTS.md; do
+  printf '\n' >> "$file"
+  cat "$src/AGENTS.md" >> "$file"
+done

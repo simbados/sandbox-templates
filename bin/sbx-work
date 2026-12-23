@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Minimal work launcher. Only explicitly selected project kits can extend the shared base.
+set -eo pipefail
+unset CDPATH
+LAUNCHER=sbx-work
+launcher="$(realpath "$0")"
+REPO="$(dirname "$(dirname "$launcher")")"
+source "$REPO/lib/sandbox.sh"
+
+usage() {
+  echo 'Usage: sbx-work [-n] [-y] [-r] [-p] shell|all|AGENT [PATH]
+       sbx-work unlock [PATH]
+  -n dry run, -y skip prompt, -p include project .sbx-kits/
+  -r remove and recreate (loses sandbox history, ports and scoped secrets)' >&2
+  exit "${1:-2}"
+}
+
+DRY_RUN="" YES="" REBUILD="" PROJECT_KITS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -n) DRY_RUN=1 ;;
+    -y) YES=1 ;;
+    -r) REBUILD=1 ;;
+    -p) PROJECT_KITS=1 ;;
+    -h|--help) usage 0 ;;
+    *) break ;;
+  esac
+  shift
+done
+[ $# -ge 1 ] && [ $# -le 2 ] || usage
+case "${2:-}" in +*|-*) usage ;; esac
+# Keep trailing newlines visible until after validation.
+PROJECT="$(cd -P "${2:-.}" && pwd && echo x)"
+PROJECT="${PROJECT%$'\n'x}"
+home="$(cd -P "${HOME:?HOME is required}" && pwd)"
+if contains "$PROJECT" "$home" || inside "$PROJECT" "$home/Library"; then
+  echo "Refusing workspace containing your home or inside ~/Library" >&2
+  exit 1
+fi
+case "$PROJECT/" in */.*|*:*|*$'\n'*) echo "Refusing workspace $PROJECT" >&2; exit 1 ;; esac
+if [ "$1" = unlock ]; then
+  set_lock nouchg "$PROJECT"
+  exit 0
+fi
+FLAVOR=$1
+case "$FLAVOR" in
+  shell|all) ;;
+  *) agent_names | grep -Fx -- "$FLAVOR" >/dev/null || usage ;;
+esac
+
+# A personal project slug cannot contain "--". Keep opted-in project kits separate too.
+NAME="work--${PROJECT_KITS:+kits--}$(sandbox_name "$PROJECT" "$FLAVOR")"
+SEALED="" ALL_AGENT="" REUSE=""
+MOUNTS=()
+agent_kits
+[ -z "$PROJECT_KITS" ] || project_kits
+ARGS=()
+default_args
+
+check_workspace
+if [ -n "$EXISTS" ] && [ -z "$REBUILD" ]; then REUSE=1; fi
+if [ -z "$YES$DRY_RUN" ]; then
+  if [ -n "$EXISTS" ] && [ -n "$REBUILD" ]; then
+    echo "Rebuild discards sandbox history, published ports and scoped secrets." >&2
+  fi
+  confirm
+  was=$EXISTS
+  check_workspace
+  [ "$was" = "$EXISTS" ] || { echo "$NAME changed while waiting" >&2; exit 1; }
+fi
+set_lock uchg "$PROJECT"
+run cd "$PROJECT"
+if [ -z "$REUSE" ]; then
+  [ -z "$EXISTS" ] || run sbx rm -f "$NAME"
+  CMD=(sbx create --skills=off --name "$NAME")
+  append_workspace
+  run "${CMD[@]}"
+fi
+attach_sandbox

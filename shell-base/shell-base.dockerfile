@@ -1,6 +1,6 @@
 # Docker's hardened shell sandbox (Debian 13, Docker engine included): https://hub.docker.com/r/sbx/shell
 # Layer order is build-cache order: slow, rarely changing steps (apt, mise, mise install) come first,
-# and small, often edited files (config, agent guidance, skills) come last.
+# and managed settings come last. Personal files belong in the personal mixin.
 FROM sbx/shell:1.1.0@sha256:f75a445b85f15e0713b935c684c37b90acfa25569b0c1e095d28a9b6612adbe6
 
 # The base image ships the agent user; switch to it before ~ is touched below.
@@ -203,38 +203,6 @@ COPY --chown=agent:agent mise.lock /home/agent/.config/mise/mise.lock
 
 RUN mise install --locked
 
-# The user-level config directories the COPYs below fill, created first so they are agent-owned
-# rather than created root-owned by COPY. ~/.local/bin already exists (mise step).
-RUN mkdir -p ~/.claude ~/.codex ~/.config/helix ~/.config/git
-
-# Claude Code's classic renderer instead of its fullscreen one, which became the default when the
-# `tui` setting is unset. Fullscreen captures the mouse, so drags no longer reach tmux copy mode
-# on the host, and its own copy (OSC 52) does not arrive through sbx and tmux: copy-paste breaks.
-# Same as `"tui": "default"` in settings.json, which claude-mixin seeds; the variable beats the
-# setting, so `/tui fullscreen` only lasts with CLAUDE_CODE_NO_FLICKER=1 set for that session.
-ENV CLAUDE_CODE_NO_FLICKER=0
-
-# Ships a default helix config (theme) as the user-level config in ~/.config/helix/, so it applies
-# in every project; a project's own .helix/ still overrides it.
-COPY --chown=agent:agent config/helix/config.toml /home/agent/.config/helix/config.toml
-
-# Make helix (installed via mise, see shell-base/mise.toml) the default editor for git, sudoedit
-# etc. A Docker ENV rather than an `export` in ~/.bashrc, so it reaches every
-# shell - interactive and non-interactive bash alike - like mise's PATH does.
-ENV EDITOR=hx VISUAL=hx
-
-# Ships a default git config (identity, unsigned commits, aliases) as the user-level config. It goes
-# to git's XDG path ~/.config/git/config rather than ~/.gitconfig, so anything that writes
-# ~/.gitconfig at runtime cannot replace it (values set there still win).
-COPY --chown=agent:agent config/git/gitconfig /home/agent/.config/git/config
-COPY --chown=agent:agent --chmod=0755 config/git/gh-push-verified /home/agent/.local/bin/gh-push-verified
-
-# Ships the global agent guidance (package-manager and network-access rules) so it applies
-# regardless of which project directory a session starts in. The rules live in AGENTS.md so
-# other agents can read them too; CLAUDE.md only imports it (`@AGENTS.md`, resolved relative to
-# CLAUDE.md), which is why both files must land in the same directory.
-COPY --chown=agent:agent config/CLAUDE.md config/AGENTS.md /home/agent/.claude/
-
 # Claude Code's managed settings: the highest-priority settings file, which user and project
 # settings can't override, root-owned so the agent can't edit it without sudo. Its deny rules
 # block publishing claude.ai artifacts (the claude-artifacts connector and the built-in Artifact
@@ -242,39 +210,16 @@ COPY --chown=agent:agent config/CLAUDE.md config/AGENTS.md /home/agent/.claude/
 # bypassPermissions mode.
 COPY config/claude/managed-settings.json /etc/claude-code/managed-settings.json
 
-# The same guidance for Codex, which reads ~/.codex/AGENTS.md and has no import syntax, so it gets
-# a copy. codex-mixin adds its own context to that file (agent-context), as claude-mixin does to
-# ~/.claude/CLAUDE.md, where sbx keeps the file's own content and adds a marked block.
-COPY --chown=agent:agent config/AGENTS.md /home/agent/.codex/AGENTS.md
+# Shared security rules. Claude imports AGENTS.md, Antigravity follows Codex.
+# The personal mixin appends its own rules at install time.
+RUN mkdir -p ~/.claude ~/.codex ~/.gemini/config
+COPY --chown=agent:agent config/AGENTS.md config/CLAUDE.md /home/agent/.claude/
+COPY --chown=agent:agent config/AGENTS.md /home/agent/.codex/
 
-# Keep Docker troubleshooting available on demand, including after late injection.
-COPY --chmod=0755 config/compact-guidance /usr/local/bin/compact-guidance
-COPY config/guidance-login.sh /etc/profile.d/sbx-guidance.sh
-
-# Ships this repo's agent skills (shell-base/skills/<name>/SKILL.md) in the image. shell-base.yaml
-# declares one com.docker.sandbox/agent-skill@1 entry per skill, and sbx exposes each at
-# <destination>/<name> in every skills directory a kit in the sandbox declares
-# (agent-skills@1; claude-mixin declares /home/agent/.claude/skills, codex-mixin
-# /home/agent/.agents/skills). The sources stay outside
-# any discovery directory, since sbx assembles those itself.
-COPY skills /usr/share/shell-base/skills
-
-# Antigravity (agy) does not declare com.docker.sandbox/agent-skills@1, so sbx only exposes the
-# bundled skills above to Claude and Codex. agy's global skills directory (~/.gemini/config/skills)
-# links to /usr/share/shell-base/agy-skills, which holds a link per bundled skill. Add-ons
-# (addons/, layered on top by sbx) put their skills there too: they can't create links or write
-# under /home/agent themselves.
-# agy also gets no guidance from sbx. It reads global rules from ~/.gemini/AGENTS.md, so that links
-# to Codex's file: the same rules, plus the sbx block when codex-mixin is loaded (sbx adds it there
-# at start). Without codex-mixin agy gets the rules only.
-# sudo for /usr/share (root-owned); ~/.gemini stays the agent's own.
-RUN sudo mkdir -p /usr/share/shell-base/agy-skills && \
-    for skill in /usr/share/shell-base/skills/*/; do \
-      sudo ln -sfn "${skill%/}" /usr/share/shell-base/agy-skills/; \
-    done && \
-    mkdir -p /home/agent/.gemini/config && \
-    ln -sfn /usr/share/shell-base/agy-skills /home/agent/.gemini/config/skills && \
-    ln -sfn /home/agent/.codex/AGENTS.md /home/agent/.gemini/AGENTS.md
+# One copy for Docker's agent-skill capability and Antigravity's discovery directory.
+COPY --chmod=0755 skills/scan-dependencies /usr/share/shell-base/agy-skills/scan-dependencies
+RUN ln -sfn /usr/share/shell-base/agy-skills ~/.gemini/config/skills && \
+    ln -sfn /home/agent/.codex/AGENTS.md ~/.gemini/AGENTS.md
 
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the
 # workload with the image's ENTRYPOINT plus any arguments after `--`. sbx/shell's own entrypoint
