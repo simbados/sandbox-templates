@@ -71,7 +71,14 @@ Copy them from `~/.local/share/sbx-templates/current/host/shortcuts.fish` into `
 ### Rex workspaces
 
 `rr` rebuilds every project's sandbox and opens each project in its Rex layout. `rr open` only opens
-them, for example after a restart. Run it outside the project sessions, because it closes those first.
+them, for example after a restart.
+
+Both start **without asking** and first close every project session, including agents still at work.
+`rr` also ends everything else running in those sandboxes, such as an `se` tab. So run it outside
+the project sessions. Ctrl-C during a test build stops `rr` and keeps that sandbox.
+
+A rebuild keeps the mounts and add-ons a sandbox was created with. To drop one, rebuild that
+sandbox yourself once without it: `sbx-up -r all`.
 
 The installer links `workspaces.lua` and `rr.fish` into `~/.config`. The project list stays yours, in
 `~/.config/rex/init.lua` (all options are at the top of `host/rex/workspaces.lua`):
@@ -87,7 +94,8 @@ rex.bind("alt+cmd+o", "open_project")
 Then `rex config check; and rex config reload`, also after each update of this repo.
 
 - **Symlinked `~/.config`, `~/.config/rex` or `~/.config/fish`** (dotfile managers): the installer
-  skips the link and prints the command to make it yourself.
+  skips the link and prints the command to make it yourself. Remove it yourself on a rollback.
+- **Your own `rr.fish` or `workspaces.lua`** stays, unless you install with `--replace` (backed up).
 - **Rolling back to a release without `host/rex`** removes both links. Rex then can't load its config
   until you comment out the `require("workspaces")` part of `init.lua`.
 

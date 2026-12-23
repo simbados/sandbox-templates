@@ -24,12 +24,38 @@ function rr --description 'rebuild all sandboxes and open all projects (rr open:
     rex do close_projects; or return 1
 
     if test "$argv[1]" != open
+        set -l state $XDG_STATE_HOME
+        test -n "$state"; or set state $HOME/.local/state
         for line in $projects
-            set -l p (string split \t -- $line) # name, kit, path, mount
+            set -l p (string split \t -- $line) # name, kit, path, mount, sandbox
             set -l flags -b -y
-            # A rebuild without -m would drop the mount.
-            test -n "$p[4]"; and set -a flags -m $p[4]
-            sbx-up $flags $p[2] $p[3]; or set -a not_rebuilt $p[1]
+            set -l addons
+            set -l seen
+            # A rebuild drops every mount and +addon it isn't given: pass on the one from init.lua
+            # and those sbx-up recorded for this sandbox (as sr does).
+            if test -n "$p[4]"
+                set -a flags -m $p[4]
+                set seen (string replace -r '/*(:r[ow])?$' '' -- $p[4])
+            end
+            if test -f $state/sbx-up/mounts/$p[5]
+                for mount in (cat $state/sbx-up/mounts/$p[5]) # /p:ro, or /p for read-write
+                    test -n "$mount"; or continue
+                    contains -- (string replace -r ':ro$' '' -- $mount) $seen; and continue
+                    string match -q '*:ro' -- $mount; or set mount $mount:rw
+                    set -a flags -m $mount
+                end
+            end
+            if test -f $state/sbx-up/addons/$p[5]
+                # "orch" was asked for with +orch; "orch config" comes from the config again.
+                set addons (string replace -rf '^(\S+)\s*$' '+$1' <$state/sbx-up/addons/$p[5])
+            end
+            sbx-up $flags $p[2] $addons $p[3]
+            set -l code $status
+            if test $code -eq 130
+                echo 'Stopped. The project sessions are closed: rr open opens them again' >&2
+                return 130
+            end
+            test $code -eq 0; or set -a not_rebuilt $p[1]
         end
     end
 

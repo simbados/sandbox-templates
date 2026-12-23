@@ -15,9 +15,10 @@
 --   kit      what sbx-up gets (default: "all")
 --   agents   panes in the first tab: left, right top, right bottom (default: claude, codex
 --            and antigravity for "all", else the kit itself)
---   path     project folder (default: ~/projects/NAME)
+--   path     project folder (default: ~/projects/NAME); a leading ~/ works here and in mount
 --   mount    extra folder, read-only in the sandbox
---   sandbox  its name in `sbx ls` (default: NAME-KIT); needed for a kit with a comma
+--   sandbox  its name in `sbx ls` (default: as sbx-up names it, from the folder and the kit);
+--            needed only if path is a symlink to a folder with another name
 
 local HOME = os.getenv("HOME")
 local SHELL = os.getenv("SHELL") or "/bin/zsh"
@@ -107,37 +108,64 @@ local function add_shell(session, p, label, beside, direction)
   return block
 end
 
+local function expand(path)
+  if path and path:sub(1, 2) == "~/" then return HOME .. path:sub(2) end
+  return path
+end
+
+-- The same rules as sandbox_name and list_flavor in lib/sandbox.sh.
+--   sandbox_name("/Users/me/projects/My_App", "claude,antigravity")  =>  my-app-antigravity.claude
+local function sandbox_name(path, kit)
+  local slug = path:gsub("/+$", ""):match("[^/]*$"):lower():gsub("[^a-z0-9.-]", "-")
+    :gsub("^[^a-z0-9]+", ""):gsub("%-%-+", "-"):gsub("%-$", "")
+  if slug == "" then slug = "project" end
+  if slug == "sealed" or slug:sub(1, 7) == "sealed-" then slug = "project-" .. slug end
+  local agents, seen = {}, {}
+  for agent in kit:gmatch("[^,.]+") do
+    if not seen[agent] then agents[#agents + 1] = agent end
+    seen[agent] = true
+  end
+  table.sort(agents)
+  return slug .. "-" .. table.concat(agents, ".")
+end
+
 -- Every pane is a normal shell with the command typed into it, so the shell and any error
 -- message stay when the command ends.
 local function open_fresh(p)
   if not sandbox_exists(p.sandbox) then
     error(p.sandbox .. " doesn't exist yet: run rr to create it", 0)
   end
+  -- Before anything opens or starts, so a command that can't be typed leaves nothing half open.
+  local agents = {}
+  for i, agent in ipairs(p.agents) do agents[i] = shell_line(agent_cmd(p, agent)) end
+  local serve = p.serve and shell_line(serve_cmd(p))
+  local watch = p.watcher and shell_line(p.watcher)
+
   kill_sessions({ [p.name .. OPENING] = true })
   local session = exec_json({ "rex", "new", p.name .. OPENING, "--cwd", p.path, "--json" }).session_id
   if not session then error("rex new returned no session ID", 0) end
   local first = exec({ "rex", "block", "ls", "-s", session, "-q", "--short=false" }):match("%S+")
   if not first then error("no terminal in the new session " .. p.name, 0) end
 
-  local typed = { { first, agent_cmd(p, p.agents[1]) } }
+  local typed = { { first, agents[1] } }
   local beside, direction = first, "right"
   for i = 2, #p.agents do
     beside = add_shell(session, p, p.agents[i], beside, direction)
     direction = "below"
-    typed[#typed + 1] = { beside, agent_cmd(p, p.agents[i]) }
+    typed[#typed + 1] = { beside, agents[i] }
   end
-  if p.serve then
-    typed[#typed + 1] = { add_shell(session, p, "server"), serve_cmd(p) }
+  if serve then
+    typed[#typed + 1] = { add_shell(session, p, "server"), serve }
   end
-  if p.watcher then
+  if watch then
     local watcher = add_shell(session, p, "watcher")
     add_shell(session, p, "manual", watcher, "right")
-    typed[#typed + 1] = { watcher, p.watcher }
+    typed[#typed + 1] = { watcher, watch }
   end
 
   exec({ "sleep", "1" }) -- let the shells start
   for _, t in ipairs(typed) do
-    exec({ "rex", "send", "-s", session, "-b", t[1], shell_line(t[2]) })
+    exec({ "rex", "send", "-s", session, "-b", t[1], t[2] })
     exec({ "rex", "send-key", "-s", session, "-b", t[1], "enter" })
   end
   exec({ "rex", "session", "rename", session, p.name })
@@ -148,14 +176,10 @@ return function(projects)
   for _, p in ipairs(projects) do
     if type(p.name) ~= "string" then error("workspaces: a project has no name", 0) end
     p.kit = p.kit or "all"
-    p.path = p.path or HOME .. "/projects/" .. p.name
+    p.path = expand(p.path) or HOME .. "/projects/" .. p.name
+    p.mount = expand(p.mount)
     p.agents = p.agents or (p.kit == "all" and { "claude", "codex", "antigravity" } or { p.kit })
-    if not p.sandbox then
-      -- the same rule as sbx-up: My_App => my-app-all
-      local slug = p.name:lower():gsub("[^a-z0-9.-]", "-"):gsub("^[^a-z0-9]+", "")
-        :gsub("%-%-+", "-"):gsub("%-$", "")
-      p.sandbox = slug .. "-" .. p.kit
-    end
+    p.sandbox = p.sandbox or sandbox_name(p.path, p.kit)
   end
 
   rex.action{
@@ -175,7 +199,7 @@ return function(projects)
   }
 
   -- The next three are for rr.fish.
-  -- Writes one line per project: name, kit, path and mount (may be empty), separated by tabs.
+  -- Writes one line per project: name, kit, path, mount (may be empty) and sandbox, separated by tabs.
   rex.action{
     name = "export_projects",
     title = "Export Project List",
@@ -185,7 +209,7 @@ return function(projects)
       local f, err = io.open(args.file, "w")
       if not f then error(err, 0) end
       for _, p in ipairs(projects) do
-        f:write(table.concat({ p.name, p.kit, p.path, p.mount or "" }, "\t"), "\n")
+        f:write(table.concat({ p.name, p.kit, p.path, p.mount or "", p.sandbox }, "\t"), "\n")
       end
       f:close()
     end,
