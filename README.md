@@ -43,6 +43,8 @@ sbx-up claude,codex          # only these agents                     -> <project
 sbx-up -r claude             # rebuild from the current kits (keeps ports and conversations)
 sbx-up -C claude             # continue the last conversation
 sbx-up -y | -n ...           # no prompt | print the sbx commands only
+sbx-up -t claude             # only test that a rebuild would work; keeps the sandbox
+sbx-up -T -r claude          # rebuild without that test (faster, no safety net)
 sbx-up -F -r claude          # rebuild even if conversations can't be saved (loses them)
 sbx-up -m ~/notes[:rw] ...   # also mount a folder (read-only unless :rw)
 sbx-up shell . -- -lc 'make test'   # own launch command
@@ -67,6 +69,11 @@ Copy them from `~/.local/share/sbx-templates/current/host/shortcuts.fish` into `
 | `snet pypi.org` | allow hosts for this project's sandbox only |
 
 ### Rebuilding open tabs
+
+A rebuild first creates a second sandbox (`try--<random>-<name>`) from the current kits and removes it again.
+If that fails, the old sandbox and its tabs stay as they are and `sr` goes on with the others.
+Your tabs keep running until all tests are done. `sr -t` runs only the tests, `sr -T` skips them. The project's install and startup hooks run
+once more for the test, next to the open sandbox.
 
 Preview with `sr -n`. For personal sandboxes created with `sbx-up`, `sr` and `sup` recognize
 `se`, `se codex` and `se claude`. Shell tabs return to Bash. Agent tabs opened through `se`

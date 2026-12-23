@@ -63,6 +63,11 @@
 #          starts fresh)
 #   -b     build only: -r, but `sbx create` instead of `sbx run`, so nothing attaches (used by
 #          rebuild-open)
+#   -t     test only: create the sandbox from the current kits as try--<random>-<sandbox>, remove that
+#          again and leave the existing one alone. Like a start, it locks the project files and runs
+#          the project's hooks. Every rebuild does this first (see below). With rebuild-open: test
+#          every open sandbox, stop and rebuild nothing
+#   -T     with -r, -b or rebuild-open: skip that test (faster, but a failed build leaves you without a sandbox)
 #   -c     sealed only: name the sandbox, so several sealed sandboxes of one flavor can run at once
 #          (`sbx-up sealed -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
 #   -k     sealed only: keep the sandbox and its workspace when the session ends; the next
@@ -108,6 +113,9 @@
 # if stopped) and only create one when none exists. sbx keeps the kits a sandbox was created
 # with, so after changes to shell-base, agents/*.ref or .sbx-kits/ run with -r: that removes
 # the sandbox first, and anything installed by hand inside it is gone (put it in .sbx-kits/).
+# Before the removal sbx-up creates a second sandbox, try--<random>-<sandbox>, from the same kits and
+# mounts and removes it again. If that fails, the old sandbox stays as it is. The project's
+# install and startup hooks therefore run once more, while the old sandbox may still be running.
 # Two things do come along (not for a fresh sealed start): before the removal sbx-up saves the
 # published ports (`sbx port ls --json`) and the agents' conversations (HISTORY_PATHS, never logins
 # or settings) to ${XDG_STATE_HOME:-~/.local/state}/sbx-up/restore/<sandbox>/ (only you can read it); it then
@@ -125,12 +133,14 @@
 # rebuild-open runs on the host, in Rex (https://www.superlogical.com/rex/docs) or, when rex isn't
 # installed, tmux (all sessions of the default server). It finds every Rex terminal or tmux pane
 # whose foreground process is a `sbx run --name <project>-<flavor>` or a kept
-# `sealed-<flavor>[-NAME]` started by sbx-up, lists them and asks once. It then stops every sbx and
+# `sealed-<flavor>[-NAME]` started by sbx-up, lists them and asks once. It tests each sandbox's new
+# build first (-t), one by one, with the tabs still running: a sandbox that fails keeps its tabs and
+# is left out. It then stops the other tabs' sbx and
 # builds each sandbox once with `sbx-up -b` (several tabs on one sandbox share it): the first
 # alone, so the shared shell-base layers are built once, the rest in parallel from that cache.
 # Then it types `sbx-up -y <flavor> <project>` (or `sbx-up -y sealed -k [-c NAME] <flavor>`) into
 # the shell left in each tab or pane, which reattaches to the rebuilt sandbox. Tabs whose sandbox
-# failed to build stay at their shell prompt. Running sessions end; the rebuild carries the
+# failed to build after the test stay at their shell prompt, with the command to retry. Running sessions end; the rebuild carries the
 # conversations and ports over (see above) and the typed command has -C, so an agent tab continues
 # its last conversation. Own launch ARGS fall back to the defaults (a tab started with
 # `sbx-up all AGENT` gets `all AGENT` again). Sealed
@@ -198,6 +208,18 @@ recheck_mounts() {
       exit 1
     fi
   done
+}
+
+# Stops sbx-up if sandbox NAME came, went or got other mounts since it was last checked: another
+# sbx-up may have replaced it during a prompt or a test build. Not seen: a replacement with the same
+# workspace and mounts, since sbx ls documents no sandbox ID.
+recheck_sandbox() {
+  local was="$EXISTS" was_mounts="${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}"
+  check_workspace "$(mounts_record "$NAME")"
+  if [ "$EXISTS" != "$was" ] || [ "${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}" != "$was_mounts" ]; then
+    echo "sbx-up: $NAME changed while waiting, not continuing" >&2; exit 1
+  fi
+  recheck_mounts
 }
 
 # se can start in a subdirectory or a linked worktree. Only accept a known sbx-up
@@ -411,6 +433,59 @@ wait_exit() {
   done
 }
 
+# Fills the TERM_* arrays with the terminals open right now.
+find_terminals() {
+  TERM_SESSIONS=(); TERM_TARGETS=(); TERM_PIDS=(); TERM_CWDS=(); TERM_NAMES=(); TERM_ARGS=(); TERM_ATTACH=()
+  UNHANDLED_EXEC=" "
+  if command -v rex >/dev/null 2>&1; then find_rex_terminals; else find_tmux_terminals; fi
+}
+
+# Stops sbx-up if a sandbox to rebuild also runs an exec command we cannot restore: removing the
+# sandbox would end it. Names in $1 (" a b ") are not rebuilt, so they don't count.
+refuse_unhandled() {
+  local name
+  for name in ${TERM_NAMES[@]+"${TERM_NAMES[@]}"}; do
+    case "$1" in *" $name "*) continue ;; esac
+    case "$UNHANDLED_EXEC" in
+      *" $name "*) echo "sbx-up: close the skipped exec tab in $name first; nothing stopped" >&2; exit 1 ;;
+    esac
+  done
+}
+
+# Tests the new build of every open sandbox while the tabs keep running, then looks for the
+# terminals again: the tests take a while, and a tab may have been closed or put to other use.
+# Keeps the terminals whose sandbox passed. Sets TRY_FAILED.
+#   shop-claude passes, api-claude fails  =>  TERM_NAMES=(shop-claude), TRY_FAILED=" api-claude "
+try_open() {
+  local i name tried=" " keep=()
+  trap 'echo "sbx-up: interrupted, nothing stopped" >&2; exit 130' INT
+  for i in "${!TERM_TARGETS[@]}"; do
+    name="${TERM_NAMES[$i]}"
+    case "$tried" in *" $name "*) continue ;; esac
+    tried+="$name "
+    # One at a time: each test runs one more sandbox next to the open ones.
+    eval "\"\$launcher\" ${DRY_RUN:+-n} -t -y ${TERM_ARGS[$i]}" </dev/null || TRY_FAILED+="$name "
+  done
+  trap - INT
+  [ -z "$DRY_RUN$TRY_ONLY" ] || return 0
+  find_terminals
+  refuse_unhandled "$TRY_FAILED"
+  for i in "${!TERM_TARGETS[@]}"; do
+    name="${TERM_NAMES[$i]}"
+    case "$TRY_FAILED" in *" $name "*) continue ;; esac
+    case "$tried" in *" $name "*) keep+=("$i") ;; esac  # one opened since is untested
+  done
+  local sessions=() targets=() pids=() cwds=() names=() args=() attach=()
+  for i in ${keep[@]+"${keep[@]}"}; do
+    sessions+=("${TERM_SESSIONS[$i]}"); targets+=("${TERM_TARGETS[$i]}"); pids+=("${TERM_PIDS[$i]}")
+    cwds+=("${TERM_CWDS[$i]}"); names+=("${TERM_NAMES[$i]}"); args+=("${TERM_ARGS[$i]}"); attach+=("${TERM_ATTACH[$i]}")
+  done
+  TERM_SESSIONS=(${sessions[@]+"${sessions[@]}"}); TERM_TARGETS=(${targets[@]+"${targets[@]}"})
+  TERM_PIDS=(${pids[@]+"${pids[@]}"}); TERM_CWDS=(${cwds[@]+"${cwds[@]}"})
+  TERM_NAMES=(${names[@]+"${names[@]}"}); TERM_ARGS=(${args[@]+"${args[@]}"})
+  TERM_ATTACH=(${attach[@]+"${attach[@]}"})
+}
+
 # Rebuilds every sandbox open in a Rex terminal, or, without rex, in a tmux pane, and reattaches
 # the terminal to it (see the header). With REOPEN set, runs REOPEN_CMD instead of rebuilding.
 #   reopen -- brew upgrade sbx  =>  kill -HUP 19968; brew upgrade sbx; type_into ... 'sbx-up -y claude ...' The project is the sbx process's working directory
@@ -423,11 +498,10 @@ wait_exit() {
 #     =>  sbx-up -b -y sealed -k -c test claude; type_into ... 'sbx-up -y sealed -k -c test claude'
 rebuild_open() {
   local where i tries name logs pids=() built=" " failed=" " stuck=" " what="rebuild" cmd_failed=""
-  local type_failed=""
+  local type_failed="" TRY_FAILED=" "
   [ -z "$REOPEN" ] || what="reopen"
   if command -v rex >/dev/null 2>&1; then
     where="Rex terminal"
-    find_rex_terminals
   elif command -v tmux >/dev/null 2>&1; then
     where="tmux pane"
     if ! tmux list-sessions >/dev/null 2>&1; then
@@ -435,22 +509,29 @@ rebuild_open() {
       [ ${#REOPEN_CMD[@]} -eq 0 ] || run "${REOPEN_CMD[@]}"
       return
     fi
-    find_tmux_terminals
   else
     echo "sbx-up: neither rex nor tmux found (run sbx-up on the host)" >&2
     exit 1
   fi
 
-  # Removing the sandbox would also terminate exec commands we cannot restore.
-  for name in "${TERM_NAMES[@]}"; do
-    case "$UNHANDLED_EXEC" in
-      *" $name "*) echo "sbx-up: close the skipped exec tab in $name first; nothing stopped" >&2; exit 1 ;;
-    esac
-  done
+  find_terminals
+  refuse_unhandled " "
 
   if [ ${#TERM_TARGETS[@]} -eq 0 ]; then
     echo "sbx-up: no sandbox open in a $where" >&2
     [ ${#REOPEN_CMD[@]} -eq 0 ] || run "${REOPEN_CMD[@]}"
+    return
+  fi
+
+  if [ -n "$TRY_ONLY" ]; then
+    {
+      echo "test a new build of each open sandbox (nothing is stopped or rebuilt):"
+      printf '  %s\n' "${TERM_NAMES[@]}" | sort -u
+    } >&2
+    [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Go on? [y/N] "
+    try_open
+    [ "$TRY_FAILED" = " " ] || echo "sbx-up: the new build failed:$TRY_FAILED" >&2
+    [ "$TRY_FAILED" = " " ]
     return
   fi
 
@@ -461,6 +542,18 @@ rebuild_open() {
     done
   } >&2
   [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Go on? [y/N] "
+
+  if [ -z "$REOPEN$SKIP_TRY" ]; then
+    try_open
+    if [ "$TRY_FAILED" != " " ]; then
+      echo "sbx-up: the new build failed, sandbox and tabs left as they are:$TRY_FAILED" >&2
+    fi
+    if [ ${#TERM_TARGETS[@]} -eq 0 ]; then
+      echo "sbx-up: nothing left to rebuild" >&2
+      [ "$TRY_FAILED" = " " ]
+      return
+    fi
+  fi
 
   # Stop every session first, so no sandbox is in use while it is rebuilt and each command lands
   # at a shell prompt. SIGHUP, as when the tab closes: an interactive sbx passes SIGTERM on to the
@@ -516,9 +609,9 @@ rebuild_open() {
       name="${TERM_NAMES[$i]}"
       case "$built$failed" in *" $name "*) continue ;; esac
       if [ "$built" = " " ] || [ -n "$DRY_RUN" ]; then
-        eval "\"\$launcher\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" || failed+="$name "
+        eval "\"\$launcher\" ${DRY_RUN:+-n} -b -T -y ${TERM_ARGS[$i]}" || failed+="$name "
       else
-        eval "\"\$launcher\" ${DRY_RUN:+-n} -b -y ${TERM_ARGS[$i]}" >"$logs/$name" 2>&1 &
+        eval "\"\$launcher\" ${DRY_RUN:+-n} -b -T -y ${TERM_ARGS[$i]}" >"$logs/$name" 2>&1 &
         pids+=("$!:$name")
       fi
       built+="$name "
@@ -535,6 +628,7 @@ rebuild_open() {
     case "$failed" in
       *" ${TERM_NAMES[$i]} "*)
         echo "sbx-up: ${TERM_NAMES[$i]} skipped, its $where left alone" >&2
+        [ -n "$REOPEN" ] || printf '  try again there: %q -y -C %s\n' "$launcher" "${TERM_ARGS[$i]}" >&2
         continue ;;
     esac
     # Direct exec bypasses sbx-up, so recheck the project before reattaching.
@@ -549,7 +643,7 @@ rebuild_open() {
       echo "sbx-up: ${TERM_NAMES[$i]}: cannot type into its $where (closed?); run there: ${TERM_ATTACH[$i]}" >&2
     fi
   done
-  [ "$failed" = " " ] && [ "$stuck" = " " ] && [ -z "$cmd_failed" ] && [ -z "$type_failed" ]
+  [ "$failed" = " " ] && [ "$TRY_FAILED" = " " ] && [ "$stuck" = " " ] && [ -z "$cmd_failed" ] && [ -z "$type_failed" ]
 }
 
 # Copies every mixin of project-template/.sbx-kits/ into a project's .sbx-kits/, skipping the ones
@@ -820,6 +914,52 @@ save_sandbox() {
   esac
 }
 
+# Creates the new sandbox under another name and removes it again, so a build or install hook that
+# fails is found while the old sandbox still exists. slug never leaves two hyphens in a row, so no
+# project's sandbox is called try--*. Reads KITS, PROJECT and MOUNTS (append_workspace).
+# The random name must be free before the create, so the cleanup only removes a sandbox made here.
+#   try_sandbox shop-all  =>  sbx create --name try--9f3c01ab-shop-all ...; sbx rm -f try--9f3c01ab-shop-all
+try_sandbox() {
+  local try="" id list rc=0
+  while [ -z "$try" ]; do
+    id="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+    list="$(sbx ls --json)" && [ "${#id}" -eq 8 ] ||
+      { echo "sbx-up: $1: cannot find a free name for the test, nothing removed" >&2; return 1; }
+    try="try--$id-$1"
+    try="${try:0:63}"  # sbx's limit
+    while [[ $try == *[.-] ]]; do try="${try%?}"; done
+    # jq -e: 1 is "not listed", anything above is unreadable output.
+    jq -e --arg n "$try" '. // [] | any(.[]; .name == $n)' <<<"$list" >/dev/null 2>&1 || rc=$?
+    case "$rc" in
+      0) try="" ;;  # taken
+      1) rc=0 ;;
+      *) echo "sbx-up: $1: cannot read sbx ls --json, nothing removed" >&2; return 1 ;;
+    esac
+  done
+  CMD=(sbx create --name "$try")
+  append_workspace
+  if [ -n "$DRY_RUN" ]; then
+    run "${CMD[@]}"
+    run sbx rm -f "$try"
+    return 0
+  fi
+  echo "sbx-up: $1: testing the new build as $try, the existing sandbox stays until it works" >&2
+  # Subshell: its trap also cleans up after Ctrl-C. Exit 99: the test sandbox is still there, on the
+  # same workspace, so the rebuild must not go on. A failed create may have left nothing to remove.
+  (
+    trap 'rc=$?; sbx rm -f "$try" >/dev/null 2>&1 || [ "$rc" -ne 0 ] || rc=99; exit "$rc"' EXIT
+    trap 'exit 130' INT TERM HUP
+    "${CMD[@]}" >&2
+  ) || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    99) echo "sbx-up: $1: the new build works, but its test sandbox can't be removed, so nothing was rebuilt; run: sbx rm -f $try" >&2
+        return 1 ;;
+  esac
+  echo "sbx-up: $1: the new build failed (see above), nothing removed" >&2
+  return 1
+}
+
 # After a sandbox of PROJECT is created again: copies the saved conversations back and publishes
 # the saved ports, then drops each part that worked (and the folder once empty). One that fails
 # stays, with a message. Saved for another project (same folder name): left alone.
@@ -948,6 +1088,8 @@ resolve_mount() {
 DRY_RUN=""
 REBUILD=""
 BUILD_ONLY=""
+TRY_ONLY=""
+SKIP_TRY=""
 YES=""
 CONTINUE=""
 FORCE=""
@@ -959,6 +1101,8 @@ while [ $# -gt 0 ]; do
     -n) DRY_RUN=1; shift ;;
     -r) REBUILD=1; shift ;;
     -b) BUILD_ONLY=1; REBUILD=1; shift ;;
+    -t) TRY_ONLY=1; REBUILD=1; shift ;;
+    -T) SKIP_TRY=1; shift ;;
     -y) YES=1; shift ;;
     -C) CONTINUE=1; shift ;;
     -F) FORCE=1; shift ;;
@@ -971,6 +1115,12 @@ done
 if [ ! -d "$REPO/shell-base" ] || [ ! -d "$REPO/agents" ] || [ ! -f "$REPO/personal/session.env" ]; then
   echo "sbx-up: missing shell-base/, agents/ or personal/ in $REPO." >&2
   exit 1
+fi
+
+# Without this, `-t reopen` would stop the tabs although only a test was asked for.
+if [ -n "$TRY_ONLY$SKIP_TRY" ]; then
+  case "${1:-}" in kit|unlock|reopen) echo "sbx-up: -t and -T do not go with $1" >&2; exit 2 ;; esac
+  if [ -n "$TRY_ONLY" ] && [ -n "$SKIP_TRY" ]; then echo "sbx-up: -t and -T exclude each other" >&2; exit 2; fi
 fi
 
 SEALED=""
@@ -1171,19 +1321,24 @@ fi
 
 if [ -z "$YES" ] && [ -z "$DRY_RUN" ]; then
   confirm
-  # Another sbx-up may have replaced the sandbox while the prompt waited: check again.
-  was="$EXISTS"
-  was_mounts="${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}"
-  check_workspace "$(mounts_record "$NAME")"
-  if [ "$EXISTS" != "$was" ] || [ "${RECORDED_MOUNTS[*]+${RECORDED_MOUNTS[*]}}" != "$was_mounts" ]; then
-    echo "sbx-up: $NAME changed while waiting, not continuing" >&2; exit 1
-  fi
-  recheck_mounts
+  recheck_sandbox
 fi
 
 # Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
 # sandboxes mount an empty directory, so there is nothing to lock.
 [ -n "$SEALED" ] || set_lock uchg "$PROJECT"
+
+# Bake personal defaults into new sandboxes, including non-login sbx exec processes.
+KITS+=(--env-file "$REPO/personal/session.env")
+
+# Test the new build while the old sandbox still exists. A fresh sealed one has nothing to lose.
+if [ -n "$TRY_ONLY" ] || { [ -n "$EXISTS" ] && [ -z "$REUSE$SKIP_TRY" ] &&
+   { [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ]; }; }; then
+  [ -z "$SEALED" ] || run mkdir -p "$PROJECT"
+  try_sandbox "$NAME" || exit 1
+  [ -z "$TRY_ONLY" ] || exit 0
+  [ -n "$DRY_RUN" ] || recheck_sandbox  # the test can take minutes
+fi
 
 # Record the add-ons this sandbox is created with, for the reuse warning and rebuild-open. Written
 # to .NAME.new (no sandbox name starts with a dot, so it is never another sandbox's record) before
@@ -1215,6 +1370,7 @@ if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
     save_sandbox "$NAME" "$PROJECT" || exit 1
     RESTORE=1
   fi
+  [ -n "$DRY_RUN" ] || recheck_sandbox  # saving takes a while too
   echo "sbx-up: removing existing sandbox $NAME" >&2
   run sbx rm -f "$NAME"
 fi
@@ -1254,8 +1410,6 @@ if [ -n "$REUSE" ]; then
   attach_sandbox
 fi
 
-# Bake personal defaults into new sandboxes, including non-login sbx exec processes.
-KITS+=(--env-file "$REPO/personal/session.env")
 CMD=(sbx run --name "$NAME")
 [ -z "$BUILD_ONLY$RESTORE" ] || CMD=(sbx create --name "$NAME")
 # sealed: --rm (sbx 0.47.0+) removes the sandbox once the agent session exits; -k leaves it out so
@@ -1269,7 +1423,16 @@ append_workspace
 # Something to give back (ports, conversations): create the sandbox without attaching, restore,
 # then attach the way a reused sandbox does. sbx-up still ends in exec sbx (see above).
 if [ -n "$RESTORE" ]; then
-  run "${CMD[@]}"
+  if ! run "${CMD[@]}"; then
+    echo "sbx-up: $NAME could not be created. Saved conversations and ports stay in $(restore_dir "$NAME");" >&2
+    echo "  the next start of $NAME creates it and restores them." >&2
+    # The next start would reuse a half-built one without restoring. Not removed here: another
+    # sbx-up may have created it in the meantime.
+    if sbx ls --json 2>/dev/null | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null 2>&1; then
+      echo "  sbx still lists $NAME, probably half-built. Remove it first: sbx rm -f $NAME" >&2
+    fi
+    exit 1
+  fi
   restore_sandbox "$NAME" "$PROJECT"
   [ -z "$BUILD_ONLY" ] || exit 0
   attach_sandbox
