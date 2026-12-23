@@ -21,7 +21,9 @@ sbx-work unlock           # release the same macOS file locks as sbx-up
 ```
 
 Both launchers share package hardening, tools, Claude artifact restrictions and the base network
-allowlist. Only `sbx-up` adds personal Git and editor settings, agent rules, skills and add-ons.
+allowlist. Both bundle `scan-dependencies` and require checks before dependency changes.
+The skill queries `api.deps.dev` for public packages. Private or uncertain names stay local.
+Only `sbx-up` adds personal Git and editor settings, additional agent rules and add-ons.
 Work disables Docker's shared skills store on creation. Reserve `work--` names for this launcher.
 It reuses the matching workspace and flavor. Rebuilding loses history, ports and scoped secrets.
 Personal shortcuts skip work sessions. Copy the updated shortcuts again if already installed.
@@ -105,8 +107,8 @@ Claude Code and Codex get them; agy gets only the skill text (its hook format is
 
 | Path | What |
 |---|---|
-| `shell-base/` | base kit: Debian, Docker, fish, mise, hardened package managers, allow list |
-| `personal/` | sbx-up mixin for Git, Helix, agent guidance and skills |
+| `shell-base/` | base kit: Debian, Docker, fish, mise, hardened package managers, dependency scanning, allow list |
+| `personal/` | sbx-up mixin for Git, Helix and personal agent guidance |
 | `agents/*.ref` | agent mixins (pinned), `launch:` and `resume:` commands |
 | `addons/` | optional mixins (orch, brain) |
 | `project-template/` | starting `.sbx-kits/` ([README](project-template/README.md)) |
@@ -127,5 +129,5 @@ Changing the base: edit `shell-base/` directly; after `mise.toml` changes, run
 At startup, the personal mixin saves Docker's guidance beside each agent's instructions as
 `~/.codex/sbx-guidance.md` or `~/.claude/sbx-guidance.md`. Antigravity shares Codex's file.
 A Bash login retries if Docker adds the block later. Only a complete, marked prefix moves.
-The short rules in `personal/config/AGENTS.md` and Docker's kit list remain loaded.
+Both launchers load `shell-base/config/AGENTS.md`. The personal mixin appends `personal/config/AGENTS.md`.
 Rebuild existing sandboxes to pick up the change.

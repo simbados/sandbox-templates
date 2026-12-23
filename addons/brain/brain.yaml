@@ -13,7 +13,7 @@ description: >-
 sourceUrl: https://github.com/simbados/sandbox-templates
 capabilities:
   # The skill for Claude and Codex (sbx exposes it in each agent's skills directory). agy gets
-  # it through the personal agy-skills directory, see brain.dockerfile.
+  # it through shell-base's agy-skills directory, see brain.dockerfile.
   - type: com.docker.sandbox/agent-skill@1
     optional: true
     config:

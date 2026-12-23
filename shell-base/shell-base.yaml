@@ -29,6 +29,12 @@ provides:
 capabilities:
   - type: com.docker.sandbox/sbx@1
 
+  # Optional for shell-only sandboxes without an agent skills directory.
+  - type: com.docker.sandbox/agent-skill@1
+    optional: true
+    config:
+      path: /usr/share/shell-base/agy-skills/scan-dependencies
+
   - type: com.docker.sandbox/network-policy@1
     config:
       runtime:
@@ -52,6 +58,8 @@ capabilities:
           - registry.npmjs.org
           - pypi.org
           - files.pythonhosted.org
+          # Dependency findings for confirmed public packages only
+          - api.deps.dev
           # Sigstore, for mise's GitHub attestation checks (TUF trust root; Fulcio/Rekor)
           - fulcio.sigstore.dev:443
           - rekor.sigstore.dev:443

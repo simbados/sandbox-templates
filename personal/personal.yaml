@@ -11,12 +11,3 @@ capabilities:
       startup:
         - command: HOME=/home/agent /usr/local/bin/compact-guidance || echo "Could not shorten sbx guidance" >&2
           user: "1000"
-  - type: com.docker.sandbox/agent-skill@1
-    optional: true
-    config:
-      path: /usr/share/shell-base/agy-skills/scan-dependencies
-  - type: com.docker.sandbox/network-policy@1
-    config:
-      runtime:
-        allow:
-          - api.deps.dev

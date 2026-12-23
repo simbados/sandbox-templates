@@ -210,6 +210,17 @@ RUN mise install --locked
 # bypassPermissions mode.
 COPY config/claude/managed-settings.json /etc/claude-code/managed-settings.json
 
+# Shared security rules. Claude imports AGENTS.md, Antigravity follows Codex.
+# The personal mixin appends its own rules at install time.
+RUN mkdir -p ~/.claude ~/.codex ~/.gemini/config
+COPY --chown=agent:agent config/AGENTS.md config/CLAUDE.md /home/agent/.claude/
+COPY --chown=agent:agent config/AGENTS.md /home/agent/.codex/
+
+# One copy for Docker's agent-skill capability and Antigravity's discovery directory.
+COPY --chmod=0755 skills/scan-dependencies /usr/share/shell-base/agy-skills/scan-dependencies
+RUN ln -sfn /usr/share/shell-base/agy-skills ~/.gemini/config/skills && \
+    ln -sfn /home/agent/.codex/AGENTS.md ~/.gemini/AGENTS.md
+
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the
 # workload with the image's ENTRYPOINT plus any arguments after `--`. sbx/shell's own entrypoint
 # is `bash -c 'exec "$@"' bash`, which expects a whole command, but sbx-up passes bash options

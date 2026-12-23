@@ -119,7 +119,32 @@ chmod +x "$tmp/bin/"*
   test ! -e "$out/personal"
   test ! -e "$out/addons"
   test ! -e "$out/.git"
-  if grep -rE 'simbados|gh-push-verified|compact-guidance|scan-dependencies|\.claude/AGENTS' "$out"; then exit 1; fi
+  if grep -rE 'simbados|gh-push-verified|compact-guidance|cross-review|\.brain/' "$out"; then exit 1; fi
+  # The work export includes exactly the bundled scanner and shared rules.
+  base="$out/shell-base"
+  cmp shell-base/config/AGENTS.md "$base/config/AGENTS.md"
+  grep -qx '@AGENTS.md' "$base/config/CLAUDE.md"
+  skill=skills/scan-dependencies/SKILL.md
+  test "$(find "$base/skills" -type f)" = "$base/$skill"
+  cmp "shell-base/$skill" "$base/$skill"
+  grep -q 'api.deps.dev' "$base/shell-base.yaml"
+  grep -q 'path: /usr/share/shell-base/agy-skills/scan-dependencies' "$base/shell-base.yaml"
+  grep -q 'COPY .*skills/scan-dependencies /usr/share/shell-base/agy-skills/scan-dependencies' "$base/shell-base.dockerfile"
+
+  # Simulate the personal install against the same shared instructions.
+  home="$tmp/personal-home"
+  mkdir -p "$home"/{.claude,.codex,src}
+  cp personal/config/{AGENTS.md,git/gitconfig,helix/config.toml} "$home/src/"
+  for agent in .claude .codex; do
+    cp "$base/config/AGENTS.md" "$home/$agent/AGENTS.md"
+  done
+  sed 's|^cd /home/agent$|cd "$HOME"|;s|^src=/usr/share/personal$|src="$HOME/src"|' \
+    personal/config/install-personal > "$home/install"
+  HOME="$home" bash "$home/install"
+  for agent in .claude .codex; do
+    cmp <(cat "$base/config/AGENTS.md"; echo; cat personal/config/AGENTS.md) "$home/$agent/AGENTS.md"
+    test "$(grep -c 'scan-dependencies' "$home/$agent/AGENTS.md")" -eq 1
+  done
   work="$out/bin/sbx-work"
   project="$tmp/work app"
   mkdir -p "$project/.sbx-kits/custom" "$XDG_CONFIG_HOME/sbx-up" "$XDG_STATE_HOME/sbx-up/restore/work--work-app-all"

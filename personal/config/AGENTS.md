@@ -22,13 +22,6 @@ never wildcards. Substitute the actual `$SANDBOX_NAME` value (fallback `$SANDBOX
 Bind to `0.0.0.0`. Publish on host via `sbx port publish NAME 8080:8080`.
 Reach the host via `host.docker.internal`. Keep real references intact. Use `.invalid` for invented URLs, hosts and registry references.
 
-## Dependencies
-
-Use uv, never pip. Run scan-dependencies and report results before adding, downloading, installing or locking new or changed packages or tools.
-Ask before flagged or unverifiable installs.
-Verify downloads with publisher signatures or SHA-256, pin checksums in scripts and install
-from hashed lockfiles. Never pipe downloads into shells.
-
 ## Git
 
 Leave the main checkout untouched. Exclude `/.worktrees/` in Git's common info/exclude.

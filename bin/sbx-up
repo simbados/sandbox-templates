@@ -90,7 +90,7 @@
 # and the next sbx-up start sets it again. If chflags fails, sbx-up doesn't start the sandbox.
 # A project without .sbx-kits/ gets an empty one, locked like the rest: otherwise the sandbox could
 # create .sbx-kits/<name>/<name>.yaml and the next start would build the sandbox from it.
-# The agent skills in personal/skills/ ship inside the personal mixin (agent-skill@1), so they change
+# The scanner in shell-base/skills/ ships inside the base (agent-skill@1), so it changes
 # with a rebuild (-r), like the rest of the kit.
 #
 # Add-ons: addons/<name>/ holds a mixin (<name>.yaml, often with <name>.dockerfile) that most
@@ -1008,7 +1008,7 @@ if [ -n "$CONTINUE" ] && [ -n "$LAUNCH_AGENT" ] && [ -n "$DEFAULT_AGENT" ]; then
   [ -z "$resume" ] || ARGS=(-lc "$resume")
 fi
 
-# Only personal launches get the home settings and bundled skills.
+# Only personal launches get the home settings and extra guidance.
 KITS+=(--kit "$REPO/personal")
 
 # Add-ons from the host config for this project (sealed: only the * lines), then the ones asked

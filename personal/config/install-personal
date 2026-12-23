@@ -3,11 +3,10 @@
 set -eu
 cd /home/agent
 src=/usr/share/personal
-mkdir -p .config/git .config/helix .claude .codex .gemini/config
+mkdir -p .config/git .config/helix
 cp "$src/gitconfig" .config/git/config
 cp "$src/config.toml" .config/helix/config.toml
-cp "$src/AGENTS.md" .claude/AGENTS.md
-cat "$src/CLAUDE.md" >> .claude/CLAUDE.md
-cat "$src/AGENTS.md" >> .codex/AGENTS.md
-ln -sfn /usr/share/shell-base/agy-skills .gemini/config/skills
-ln -sfn /home/agent/.codex/AGENTS.md .gemini/AGENTS.md
+for file in .claude/AGENTS.md .codex/AGENTS.md; do
+  printf '\n' >> "$file"
+  cat "$src/AGENTS.md" >> "$file"
+done
