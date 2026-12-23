@@ -398,12 +398,25 @@ type_into() {
   fi
 }
 
+# Waits up to TRIES half-seconds for every PID to exit; fails if any is still there.
+#   wait_exit 20 19968 19970  =>  0 once both are gone, 1 after 10 seconds
+wait_exit() {
+  local tries=0 limit="$1" pid
+  shift
+  while :; do
+    for pid in "$@"; do kill -0 "$pid" 2>/dev/null && break; pid=""; done
+    [ -n "${pid:-}" ] || return 0
+    [ $tries -lt "$limit" ] || return 1
+    sleep 0.5; tries=$((tries + 1))
+  done
+}
+
 # Rebuilds every sandbox open in a Rex terminal, or, without rex, in a tmux pane, and reattaches
 # the terminal to it (see the header). With REOPEN set, runs REOPEN_CMD instead of rebuilding.
-#   reopen -- brew upgrade sbx  =>  kill 19968; brew upgrade sbx; type_into ... 'sbx-up -y claude ...' The project is the sbx process's working directory
+#   reopen -- brew upgrade sbx  =>  kill -HUP 19968; brew upgrade sbx; type_into ... 'sbx-up -y claude ...' The project is the sbx process's working directory
 # (sbx-up cds there).
 #   Rex tab or tmux pane: foreground sbx (pid 19968, cwd ~/projects/shop), `sbx run --name shop-claude ...`
-#     =>  kill 19968
+#     =>  kill -HUP 19968
 #         sbx-up -b -y claude /Users/me/projects/shop      (once per sandbox)
 #         type_into ... 'sbx-up -y claude /Users/me/projects/shop'
 #   kept sealed: `sbx run --name sealed-claude-test ...` (no --rm)
@@ -449,16 +462,20 @@ rebuild_open() {
   } >&2
   [ -n "$YES" ] || [ -n "$DRY_RUN" ] || ask_tty "Go on? [y/N] "
 
-  # Stop every session first, waiting up to 10 seconds each, so no sandbox is in use while it
-  # is rebuilt and each command lands at a shell prompt. A tab whose sbx doesn't exit is left
+  # Stop every session first, so no sandbox is in use while it is rebuilt and each command lands
+  # at a shell prompt. SIGHUP, as when the tab closes: an interactive sbx passes SIGTERM on to the
+  # shell or agent inside, which ignores it, so sbx stays. A tab whose sbx doesn't exit is left
   # alone (stuck), and for a rebuild so is its sandbox.
-  for i in "${!TERM_TARGETS[@]}"; do run kill "${TERM_PIDS[$i]}" || true; done
+  for i in "${!TERM_TARGETS[@]}"; do run kill -HUP "${TERM_PIDS[$i]}" || true; done
+  if [ -z "$DRY_RUN" ]; then
+    # One 10-second wait for all of them, then SIGTERM for any left and 5 more seconds.
+    wait_exit 20 "${TERM_PIDS[@]}" || {
+      for pid in "${TERM_PIDS[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+      wait_exit 10 "${TERM_PIDS[@]}" || true
+    }
+  fi
   for i in "${!TERM_TARGETS[@]}"; do
     [ -z "$DRY_RUN" ] || break
-    tries=0
-    while kill -0 "${TERM_PIDS[$i]}" 2>/dev/null && [ $tries -lt 20 ]; do
-      sleep 0.5; tries=$((tries + 1))
-    done
     if kill -0 "${TERM_PIDS[$i]}" 2>/dev/null; then
       echo "sbx-up: ${TERM_NAMES[$i]}: sbx (pid ${TERM_PIDS[$i]}) did not exit, left alone" >&2
       stuck+="$i "
