@@ -1,0 +1,10 @@
+{
+  "brain": {
+    "SessionStart": [
+      {"type": "command", "command": "/usr/local/bin/brain hook session-start --agy", "timeout": 10}
+    ],
+    "Stop": [
+      {"type": "command", "command": "/usr/local/bin/brain hook stop --agy", "timeout": 10}
+    ]
+  }
+}

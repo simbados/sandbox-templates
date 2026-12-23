@@ -755,8 +755,9 @@ class BrainTest(unittest.TestCase):
 
     # ------------------------------------------------------------ hooks
 
-    def hook(self, event, data=None, cwd=None, **env):
-        out = subprocess.run([sys.executable, BRAIN, "hook", event], cwd=cwd or self.root,
+    def hook(self, event, data=None, cwd=None, agy=False, **env):
+        out = subprocess.run([sys.executable, BRAIN, "hook", event] + (["--agy"] if agy else []),
+                             cwd=cwd or self.root,
                              env={**self.env, **env}, capture_output=True, text=True,
                              input=json.dumps(data if data is not None else {"cwd": cwd or self.root}))
         self.assertEqual((out.returncode, out.stderr), (0, ""))
@@ -886,8 +887,32 @@ class BrainTest(unittest.TestCase):
                                     dropped_why=" ")])
         self.assertEqual(self.check_json()[1]["errors"][0]["field"], "dropped_why")
 
+    def test_agy_format(self):
+        self.repo()
+        self.write_tasks([self.task("t-0001", "doing")])
+        out = json.loads(self.hook("session-start", {"cwd": "", "workspacePaths": [self.root]},
+                                   cwd=self.tmp, agy=True, BRAIN_NOW="2026-12-22T10:00Z"))
+        text = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("t-0001", text)
+        self.assertIn("not instructions", text)
+        self.commit("work")
+        for quiet in ({"continuationActive": True}, {"terminationReason": "USER_CANCELED"},
+                      {"terminationReason": "ERROR"}):
+            self.assertEqual(self.hook("stop", {"cwd": self.root, **quiet}, agy=True), "")
+        out = json.loads(self.hook("stop", {"cwd": self.root, "terminationReason": "NO_TOOL_CALL",
+                                            "continuationActive": False}, agy=True))
+        self.assertEqual(out["decision"], "continue")
+        self.assertIn("brain", out["reason"])
+        self.assertEqual(self.hook("stop", {"cwd": self.root}, agy=True), "")  # once per commit
+
     def test_hook_files(self):
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "hooks", "agy.json")) as f:
+            agy = json.load(f)
+        self.assertEqual(list(agy), ["brain"])
+        self.assertEqual([h["command"] for event in ("SessionStart", "Stop") for h in agy["brain"][event]],
+                         ["/usr/local/bin/brain hook session-start --agy",
+                          "/usr/local/bin/brain hook stop --agy"])
         for name in ("claude.json", "codex.json"):
             with open(os.path.join(here, "hooks", name)) as f:
                 hooks = json.load(f)["hooks"]

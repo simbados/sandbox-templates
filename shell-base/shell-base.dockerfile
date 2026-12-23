@@ -267,13 +267,17 @@ COPY skills /usr/share/shell-base/skills
 # agy also gets no guidance from sbx. It reads global rules from ~/.gemini/AGENTS.md, so that links
 # to Codex's file: the same rules, plus the sbx block when codex-mixin is loaded (sbx adds it there
 # at start). Without codex-mixin agy gets the rules only.
+# agy's global hooks (~/.gemini/config/hooks.json) link to /usr/share/shell-base/agy-hooks.json,
+# empty here; an add-on with hooks (brain) replaces that file in its layer. Only one add-on can.
 # sudo for /usr/share (root-owned); ~/.gemini stays the agent's own.
 RUN sudo mkdir -p /usr/share/shell-base/agy-skills && \
     for skill in /usr/share/shell-base/skills/*/; do \
       sudo ln -sfn "${skill%/}" /usr/share/shell-base/agy-skills/; \
     done && \
+    echo '{}' | sudo tee /usr/share/shell-base/agy-hooks.json > /dev/null && \
     mkdir -p /home/agent/.gemini/config && \
     ln -sfn /usr/share/shell-base/agy-skills /home/agent/.gemini/config/skills && \
+    ln -sfn /usr/share/shell-base/agy-hooks.json /home/agent/.gemini/config/hooks.json && \
     ln -sfn /home/agent/.codex/AGENTS.md /home/agent/.gemini/AGENTS.md
 
 # Kit templates only (their descriptor declares com.docker.sandbox/sbx@1). sbx launches the

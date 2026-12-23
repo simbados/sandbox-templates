@@ -683,7 +683,7 @@ def hook_input():
 def hook_root(data):
     """The project root for a hook, or a BrainError when it has no usable .brain/. A .brain/ that
     git tracks came with a clone, written by someone else: hooks never read it to the agent."""
-    root, here = find_roots(data.get("cwd") if isinstance(data.get("cwd"), str) else None)
+    root, here = find_roots(hook_cwd(data))
     for checkout in dict.fromkeys([root, here]):
         # Inside a repo (a .git here or in any folder above, also when git itself can't find the
         # repo: missing, or refusing it for its owner), fail closed: unless git confirms it tracks
@@ -691,6 +691,18 @@ def hook_root(data):
         if in_repo(checkout) and git_tracked_or_none(checkout) != 0:
             raise BrainError("git tracks .brain/ here, or can't tell")
     return root
+
+
+def hook_cwd(data):
+    """The agent's working folder from the hook input: cwd (Claude Code, Codex, agy), else agy's
+    first workspace, else the hook's own folder (None)."""
+    cwd = data.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        return cwd
+    spaces = data.get("workspacePaths")
+    if isinstance(spaces, list) and spaces and isinstance(spaces[0], str) and spaces[0]:
+        return spaces[0]
+    return None
 
 
 def in_repo(path):
@@ -728,7 +740,7 @@ def hook_session_start(data):
     if len(lines) > HOOK_LINES:
         rest = len(lines) - HOOK_LINES + 1
         lines = lines[:HOOK_LINES - 1] + [f"... {rest} more lines: run brain review and brain ls"]
-    print("\n".join(lines))
+    return "\n".join(lines)
 
 
 def state_dir():
@@ -752,7 +764,11 @@ def newest_commit(root):
 def hook_stop(data):
     """Once per commit: ask the agent to update its tasks when the newest commit on any local
     branch is newer (to the minute) than the newest task update. Never twice in a row."""
-    if data.get("stop_hook_active"):
+    # Claude Code and Codex: stop_hook_active; agy: continuationActive, and it also fires when
+    # the user cancels or an error ends the turn.
+    if data.get("stop_hook_active") or data.get("continuationActive"):
+        return
+    if data.get("terminationReason") in ("USER_CANCELED", "ERROR"):
         return
     root = hook_root(data)
     tasks = load_tasks(os.path.join(root, ".brain", "tasks.json"), missing_ok=True)
@@ -777,10 +793,9 @@ def hook_stop(data):
         pass
     os.makedirs(os.path.dirname(mark), exist_ok=True)
     write_json_text(mark, sha + "\n")
-    print(json.dumps({"decision": "block", "reason": (
-        f"brain: commit {sha[:8]} is newer than every task update in .brain/. Bring the tasks up "
-        "to date with the work you did: brain start, done, add, ask or drop (brain ls lists them). "
-        "If nothing needs recording, say so in one line and stop.")}))
+    return (f"brain: commit {sha[:8]} is newer than every task update in .brain/. Bring the tasks "
+            "up to date with the work you did: brain start, done, add, ask or drop (brain ls lists "
+            "them). If nothing needs recording, say so in one line and stop.")
 
 
 def write_json_text(path, text):
@@ -797,10 +812,22 @@ def write_json_text(path, text):
 
 
 def cmd_hook(args):
-    """For agent hooks: never fails and prints nothing on any problem, so a session never breaks."""
+    """For agent hooks: never fails and prints nothing on any problem, so a session never breaks.
+    Claude Code and Codex: session-start prints plain text, stop {"decision": "block", ...}.
+    agy (--agy): {"injectSteps": [...]} and {"decision": "continue", ...}.
+    """
     try:
         data = hook_input()
-        {"session-start": hook_session_start, "stop": hook_stop}[args.event](data)
+        text = {"session-start": hook_session_start, "stop": hook_stop}[args.event](data)
+        if not text:
+            return 0
+        if args.event == "stop":
+            out = {"decision": "continue" if args.agy else "block", "reason": text}
+        elif args.agy:
+            out = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+        else:
+            out = text
+        print(out if isinstance(out, str) else json.dumps(out))
     except BaseException:  # also BrainError: no brain here, a broken tasks.json, no git
         pass
     return 0
@@ -1131,6 +1158,7 @@ def main(argv=None):
     s.set_defaults(run=cmd_review)
     s = sub.add_parser("hook", help="for agent hooks (reads the hook's JSON on stdin)")
     s.add_argument("event", choices=("session-start", "stop"))
+    s.add_argument("--agy", action="store_true", help="agy's hook format")
     s.set_defaults(run=cmd_hook)
     s = sub.add_parser("doc", help="set or change a task's docs section")
     s.add_argument("id")

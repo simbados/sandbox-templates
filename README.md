@@ -64,7 +64,7 @@ start in `~/.config/sbx-up/addons` (a new add-on needs `-r`):
 ```
 
 brain's hooks show the open tasks when a session starts and ask once per commit to update them.
-Claude Code and Codex get them; agy gets only the skill text (its hook format isn't documented).
+Claude Code, Codex and agy all get them. Rebuild shell-base too: agy's hooks file links through it.
 
 ## Setup (once)
 
