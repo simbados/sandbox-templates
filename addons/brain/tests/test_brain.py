@@ -845,6 +845,18 @@ class BrainTest(unittest.TestCase):
         path = fake + os.pathsep + self.env["PATH"]
         self.assertEqual(self.hook("session-start", PATH=path), "")
         self.assertEqual(self.hook("stop", PATH=path), "")
+        # a tracked .brain/ in a subfolder, found without git: still inside the repo, so silent
+        sub = os.path.join(self.root, "sub")
+        os.mkdir(sub)
+        empty = os.path.join(self.tmp, "empty-bin")
+        os.mkdir(empty)
+        self.run_brain("init", cwd=sub, PATH=empty)
+        self.run_brain("add", "from a subfolder", cwd=sub, PATH=empty)
+        self.git("add", "-f", "sub/.brain")
+        self.git("commit", "-qm", "tracked in a subfolder")
+        for bin_path in (empty, path):
+            self.assertEqual(self.hook("session-start", cwd=sub, PATH=bin_path), "")
+            self.assertEqual(self.hook("stop", cwd=sub, PATH=bin_path), "")
         plain = os.path.join(self.tmp, "plain")  # outside any repo, git has nothing to say
         os.mkdir(plain)
         self.run_brain("init", cwd=plain)

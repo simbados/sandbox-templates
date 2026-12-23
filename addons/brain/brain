@@ -685,10 +685,25 @@ def hook_root(data):
     git tracks came with a clone, written by someone else: hooks never read it to the agent."""
     root, here = find_roots(data.get("cwd") if isinstance(data.get("cwd"), str) else None)
     for checkout in dict.fromkeys([root, here]):
-        # In a repo, fail closed: when git can't say whether it tracks .brain/, stay silent.
-        if os.path.lexists(os.path.join(checkout, ".git")) and git_tracked_or_none(checkout) != 0:
+        # Inside a repo (a .git here or in any folder above, also when git itself can't find the
+        # repo: missing, or refusing it for its owner), fail closed: unless git confirms it tracks
+        # nothing in .brain/, stay silent.
+        if in_repo(checkout) and git_tracked_or_none(checkout) != 0:
             raise BrainError("git tracks .brain/ here, or can't tell")
     return root
+
+
+def in_repo(path):
+    """Whether path or a folder above it holds .git (a folder or a worktree's file).
+    in_repo("/p/shop/sub")  =>  True when /p/shop/.git exists
+    """
+    while True:
+        if os.path.lexists(os.path.join(path, ".git")):
+            return True
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
 
 
 def hook_session_start(data):
