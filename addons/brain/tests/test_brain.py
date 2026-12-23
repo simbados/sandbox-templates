@@ -902,7 +902,9 @@ class BrainTest(unittest.TestCase):
         self.assertEqual(self.hook("stop", dict(normal, continuationActive=True), agy=True), "")
         for reason in ("USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", None):
             self.assertEqual(self.hook("stop", dict(normal, terminationReason=reason), agy=True), "")
-        out = json.loads(self.hook("stop", normal, agy=True))
+        # Background tasks still running: no reminder yet, and it isn't used up.
+        self.assertEqual(self.hook("stop", dict(normal, fullyIdle=False), agy=True), "")
+        out = json.loads(self.hook("stop", dict(normal, fullyIdle=True), agy=True))
         self.assertEqual(out["decision"], "continue")
         self.assertIn("brain", out["reason"])
         self.assertEqual(self.hook("stop", normal, agy=True), "")  # once per commit

@@ -818,8 +818,11 @@ def cmd_hook(args):
         if os.environ.get("BRAIN_SKIP_HOOKS") == "1":
             return 0
         data = hook_input()
-        # Only continue a normal agy stop. Respect cancellations, limits and unknown reasons.
-        if args.agy and args.event == "stop" and data.get("terminationReason") != "NO_TOOL_CALL":
+        # Only continue a normal agy stop. Respect cancellations, limits and unknown reasons. While
+        # background tasks run (fullyIdle false), wait: the one reminder per commit would be used up
+        # before the agent knows their result.
+        if args.agy and args.event == "stop" and (
+                data.get("terminationReason") != "NO_TOOL_CALL" or data.get("fullyIdle") is False):
             return 0
         text = {"session-start": hook_session_start, "stop": hook_stop}[args.event](data)
         if not text:
