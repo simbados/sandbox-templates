@@ -1,11 +1,12 @@
 # sbx-up shortcuts for the host's fish shell. Copy the whole file into ~/.config/fish/config.fish
-# (copy, don't source: this repo is mounted into sandboxes). Picking some: se and spp need the
-# helpers __sbx_project, __sbx_all and __sbx_pick too.
+# (copy, don't source: this repo is mounted into sandboxes). Picking some: se, spp and snet need
+# the helpers __sbx_project, __sbx_all and __sbx_pick too.
 #   sa [-r] [AGENT]   sbx-up all for this project (sa -r rebuilds, sa claude starts claude)
 #   sr [-n]           rebuild every open sandbox tab (sbx-up rebuild-open)
 #   sup [-n]          brew upgrade sbx, then reattach every tab (sbx-up reopen)
 #   se [CMD...]       shell (or a command) in this project's existing sandbox; prefers <project>-all
 #   spp PORT...       publish ports of this project's sandbox (prefers <project>-all), e.g. spp 8080
+#   snet HOST...      allow network hosts for this project's sandbox only, e.g. snet pypi.org
 function sa  --description 'sbx-up all (sa -r rebuilds, sa claude starts claude in it)'
     set -l flags
     while set -q argv[1]; and string match -qr -- '^(-[a-z]|--help)$' $argv[1]
@@ -74,4 +75,14 @@ end
 function spp --description "publish ports of this project's sandbox (prefers <project>-all), e.g. spp 8080"
     set -l name (__sbx_pick "sbx port publish NAME $argv"); or return 1
     sbx port publish $name $argv
+end
+# Example: snet pypi.org files.pythonhosted.org
+function snet --description "allow network hosts for this project's sandbox only, e.g. snet pypi.org"
+    if test (count $argv) -eq 0
+        echo "Usage: snet HOST... (like pypi.org, *.example.com or example.com:443)" >&2
+        return 1
+    end
+    set -l hosts (string join , $argv)
+    set -l name (__sbx_pick "sbx policy allow network --sandbox NAME $hosts"); or return 1
+    sbx policy allow network --sandbox $name $hosts
 end
