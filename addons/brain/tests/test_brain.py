@@ -518,6 +518,150 @@ class BrainTest(unittest.TestCase):
         shutil.rmtree(os.path.join(wt, ".brain"))
         self.assertEqual(self.run_brain("check", "--json", cwd=wt).returncode, 0)
 
+    # ------------------------------------------------------------ untrusted projects (brain check PATH)
+
+    def test_check_path_runs_no_git(self):
+        self.repo()
+        marker = os.path.join(self.tmp, "pwned")
+        hook = os.path.join(self.tmp, "fsmonitor.sh")
+        with open(hook, "w") as f:
+            f.write(f"#!/bin/sh\ntouch {marker}\n")
+        os.chmod(hook, 0o755)
+        self.git("config", "core.fsmonitor", hook)
+        out = self.run_brain("check", "--json", self.root, cwd=self.tmp)
+        self.assertEqual(json.loads(out.stdout), {"ok": True, "errors": []})
+        self.assertFalse(os.path.exists(marker))
+        subprocess.run(["git", "ls-files"], cwd=self.root, env=self.env, capture_output=True)
+        self.assertTrue(os.path.exists(marker), "the trap must work, or this test proves nothing")
+
+    def test_check_path_without_git(self):
+        self.run_brain("init")
+        empty = os.path.join(self.tmp, "empty-bin")
+        os.mkdir(empty)
+        out = self.run_brain("check", "--json", self.root, cwd=self.tmp, PATH=empty)
+        self.assertEqual(json.loads(out.stdout), {"ok": True, "errors": []})
+
+    def test_check_path_needs_brain_there(self):
+        self.run_brain("init")
+        sub = os.path.join(self.root, "src")
+        os.mkdir(sub)
+        rc, out = self.check_json(sub)
+        self.assertEqual(rc, 1)
+        self.assertIn("no .brain/", out["errors"][0]["message"])
+
+    def check_within(self, seconds=2):
+        out = subprocess.run([sys.executable, BRAIN, "check", "--json", self.root], cwd=self.tmp,
+                             env=self.env, capture_output=True, text=True, timeout=seconds)
+        return out.returncode, json.loads(out.stdout)
+
+    def test_check_refuses_fifo(self):
+        self.run_brain("init")
+        os.mkfifo(os.path.join(self.root, ".brain", "docs", "f.html"))
+        os.remove(os.path.join(self.root, ".brain", "tasks.json"))
+        os.mkfifo(os.path.join(self.root, ".brain", "tasks.json"))
+        rc, out = self.check_within()
+        self.assertEqual(rc, 1)
+        files = {e["file"] for e in out["errors"]}
+        self.assertEqual(files, {".brain/docs/f.html", ".brain/tasks.json"})
+        self.assertTrue(all("not a regular file" in e["message"] for e in out["errors"]))
+        self.assertEqual(self.run_brain("ls", check=False).returncode, 1)  # also outside check
+
+    def test_check_refuses_huge_files(self):
+        self.run_brain("init")
+        with open(os.path.join(self.root, ".brain", "docs", "big.html"), "wb") as f:
+            f.truncate(300 << 20)  # sparse: takes no disk space
+        with open(os.path.join(self.root, ".brain", "tasks.json"), "wb") as f:
+            f.truncate((1 << 20) + 1)
+        rc, out = self.check_within()
+        self.assertEqual(rc, 1)
+        self.assertEqual({(e["file"], "larger than" in e["message"]) for e in out["errors"]},
+                         {(".brain/docs/big.html", True), (".brain/tasks.json", True)})
+
+    def test_check_deep_nesting(self):
+        self.run_brain("init")
+        with open(os.path.join(self.root, ".brain", "tasks.json"), "w") as f:
+            f.write("[" * 100000)
+        rc, out = self.check_within()
+        self.assertEqual(rc, 1)
+        self.assertEqual([e["file"] for e in out["errors"]], [".brain/tasks.json"])
+
+    def test_more_external_forms(self):
+        self.run_brain("init")
+        with open(os.path.join(self.root, ".brain", "docs", "page.html"), "w") as f:
+            f.write('<img alt="a" srcset="a.png 1x, //example.invalid/b.png 2x">\n'
+                    '<style>@import url(//example.invalid/a.css); @import  "//example.invalid/b.css";</style>\n'
+                    '<img src= \' //example.invalid/c.png\'>\n'
+                    '<img srcset="a.png 1x" alt="//not a url">\n'
+                    '<meta http-equiv="refresh" content="0">\n')
+        rc, out = self.check_within()
+        self.assertEqual(sorted(e["message"] for e in out["errors"]), [
+            f"line {n} loads an external resource" for n in (1, 2, 3, 5)])
+
+    def test_hostile_pages_are_fast(self):
+        self.run_brain("init")
+        docs = os.path.join(self.root, ".brain", "docs")
+        size = 5 << 20
+        for name, unit in (("lt", "< "), ("import", "@import" + " " * 1000),
+                           ("src", "<p src=" + " " * 1000), ("srcset", " srcset="),
+                           ("url", "url(" + " " * 1000)):
+            with open(os.path.join(docs, name + ".html"), "w") as f:
+                f.write((unit * (size // len(unit)))[:size])
+        self.assertEqual(self.check_within(30), (0, {"ok": True, "errors": []}))
+
+    def test_errors_are_capped(self):
+        self.run_brain("init")
+        with open(os.path.join(self.root, ".brain", "docs", "page.html"), "w") as f:
+            f.write('<img src="//example.invalid/x.png">\n' * 1000)
+        rc, out = self.check_within()
+        self.assertEqual(len(out["errors"]), 101)
+        self.assertEqual(out["errors"][-1]["message"], "more problems, not shown")
+
+    def test_archive_is_capped_in_total(self):
+        self.run_brain("init")
+        archive = os.path.join(self.root, ".brain", "archive")
+        os.mkdir(archive)
+        filler = "[" + ",".join(["[]"] * ((1 << 20) // 3 - 1)) + "]"
+        for month in range(1, 13):
+            for year in (2001, 2002):
+                with open(os.path.join(archive, f"{year}-{month:02d}.json"), "w") as f:
+                    f.write(filler)
+        rc, out = self.check_within(30)
+        self.assertEqual(rc, 1)
+        notes = [e for e in out["errors"] if e["file"] == ".brain/archive"]
+        self.assertEqual(len(notes), 1)
+        self.assertIn("holds more than 16 MiB", notes[0]["message"])
+
+    def test_writes_never_exceed_what_brain_reads(self):
+        self.run_brain("init")
+        note = "n" * 1000
+        tasks = []
+        while len(json.dumps({"schema": 1, "tasks": tasks}, indent=2)) < (1 << 20) - 1500:
+            tasks.append(self.task(f"t-{len(tasks):04x}", note=note))
+        self.write_tasks(tasks)
+        before = open(os.path.join(self.root, ".brain", "tasks.json"), "rb").read()
+        out = self.run_brain("add", "one more", "--note", note * 2, check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("would be larger than 1 MiB", out.stderr)
+        self.assertEqual(open(os.path.join(self.root, ".brain", "tasks.json"), "rb").read(), before)
+        self.run_brain("ls")  # still readable
+        # archives too: moving old done tasks into a full month refuses, and changes nothing
+        done = [self.task(f"t-a{i:03x}", "done", done="2026-11-01T10:00Z", note=note)
+                for i in range(1000)]
+        self.write_tasks(done[:850], "archive/2026-11.json")
+        self.write_tasks(done[850:])
+        out = self.run_brain("add", "x", check=False)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("2026-11.json would be larger", out.stderr)
+        self.assertEqual(len(self.tasks()), 150)
+        self.run_brain("ls")
+
+    def test_sizes_at_the_limit_are_fine(self):
+        self.run_brain("init")
+        page = os.path.join(self.root, ".brain", "docs", "big.html")
+        with open(page, "w") as f:
+            f.write("x" * (5 << 20))
+        self.assertEqual(self.check_within(), (0, {"ok": True, "errors": []}))
+
 
 if __name__ == "__main__":
     unittest.main()
