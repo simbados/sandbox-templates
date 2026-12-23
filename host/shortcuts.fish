@@ -1,11 +1,11 @@
 # sbx-up shortcuts for the host's fish shell. Copy the whole file into ~/.config/fish/config.fish
 # (copy, don't source: this repo is mounted into sandboxes). Picking some: se and spp need the
-# helpers __sbx_project and __sbx_all too.
+# helpers __sbx_project, __sbx_all and __sbx_pick too.
 #   sa [-r] [AGENT]   sbx-up all for this project (sa -r rebuilds, sa claude starts claude)
 #   sr [-n]           rebuild every open sandbox tab (sbx-up rebuild-open)
 #   sup [-n]          brew upgrade sbx, then reattach every tab (sbx-up reopen)
 #   se [CMD...]       shell (or a command) in this project's existing sandbox; prefers <project>-all
-#   spp PORT...       publish ports of <project>-all, e.g. spp 8080
+#   spp PORT...       publish ports of this project's sandbox (prefers <project>-all), e.g. spp 8080
 function sa  --description 'sbx-up all (sa -r rebuilds, sa claude starts claude in it)'
     set -l flags
     while set -q argv[1]; and string match -qr -- '^(-[a-z]|--help)$' $argv[1]
@@ -39,8 +39,10 @@ function __sbx_all
     end
     echo $name-all
 end
-# Example: se git status
-function se --description 'open an existing sandbox for this project'
+# This project's sandbox: <project>-all if it exists, else the only other one for this folder.
+# Prints its name; with none or several, explains and fails. HINT is the command to run instead.
+# Example: set -l name (__sbx_pick 'sbx exec -it NAME bash -l'); or return 1
+function __sbx_pick
     set -l dir (__sbx_project)
     set -l preferred (__sbx_all)
     set -l listing (sbx ls --json | string collect)
@@ -48,20 +50,28 @@ function se --description 'open an existing sandbox for this project'
     set -l names (echo "$listing" | jq -r --arg dir "$dir" '.[] | select(.workspaces[0] == $dir) | .name')
     or return 1
     if contains -- "$preferred" $names
-        set names "$preferred"
+        echo $preferred
+    else if test (count $names) -eq 1
+        echo $names[1]
     else if test (count $names) -eq 0
         echo "No sandbox for $dir. Run sa to start one." >&2
         return 1
-    else if test (count $names) -gt 1
-        echo "Multiple sandboxes for $dir. Choose one with sbx exec -it NAME bash -l" >&2
+    else
+        echo "Multiple sandboxes for $dir. Choose one with $argv[1]" >&2
         printf '  %s\n' $names >&2
         return 1
     end
+end
+# Example: se git status
+function se --description 'open an existing sandbox for this project'
+    set -l name (__sbx_pick 'sbx exec -it NAME bash -l'); or return 1
     test (count $argv) -gt 0; or set argv bash -l
     set -l flags -i
     isatty stdin; and isatty stdout; and set flags -it
-    sbx exec $flags $names[1] $argv
+    sbx exec $flags $name $argv
 end
-function spp --description 'publish ports of <project>-all, e.g. spp 8080'
-    sbx port publish (__sbx_all) $argv
+# Example: spp 8080 3000:3000
+function spp --description "publish ports of this project's sandbox (prefers <project>-all), e.g. spp 8080"
+    set -l name (__sbx_pick "sbx port publish NAME $argv"); or return 1
+    sbx port publish $name $argv
 end
