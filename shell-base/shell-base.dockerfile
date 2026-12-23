@@ -111,7 +111,10 @@ RUN echo 'Acquire::Retries "0";' | sudo tee /etc/apt/apt.conf.d/99-no-retries &&
 # "cannot run pager".
 RUN sudo update-shells && \
     sudo apt-get update && \
-    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libatomic1 fish && \
+    sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        -o Dpkg::Options::="--force-confdef" \
+        -o Dpkg::Options::="--force-confold" \
+        libatomic1 fish && \
     sudo rm -rf /var/lib/apt/lists/* && \
     sudo ln -sf /usr/bin/vim.basic /usr/local/bin/vim && \
     sudo ln -sf /usr/bin/vim.basic /usr/local/bin/vi && \
