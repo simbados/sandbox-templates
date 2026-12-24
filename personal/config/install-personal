@@ -10,3 +10,11 @@ for file in .claude/AGENTS.md .codex/AGENTS.md; do
   printf '\n' >> "$file"
   cat "$src/AGENTS.md" >> "$file"
 done
+# agy: the sandbox VM is the boundary, as in codex-mixin, so no permission prompts and no second
+# sandbox. Merge, since antigravity-mixin keeps its own keys in this file.
+settings=.gemini/antigravity-cli/settings.json
+mkdir -p "${settings%/*}"
+touch "$settings"
+# -s with a default: an empty file has no JSON value and would otherwise stay empty.
+jq -s '(.[0] // {}) + {toolPermission: "always-proceed", enableTerminalSandbox: false}' "$settings" > "$settings.tmp"
+mv "$settings.tmp" "$settings"

@@ -390,12 +390,22 @@ fi
   home="$tmp/personal-home"
   mkdir -p "$home"/{.claude,.codex,src}
   cp personal/config/{AGENTS.md,git/gitconfig,helix/config.toml} "$home/src/"
-  for agent in .claude .codex; do
-    cp "$base/config/AGENTS.md" "$home/$agent/AGENTS.md"
-  done
   sed 's|^cd /home/agent$|cd "$HOME"|;s|^src=/usr/share/personal$|src="$HOME/src"|' \
     personal/config/install-personal > "$home/install"
-  HOME="$home" bash "$home/install"
+  # agy settings: created when missing or blank, and merged over existing keys.
+  settings="$home/.gemini/antigravity-cli/settings.json"
+  for before in missing '' $' \n' '{"modelProvider":"gemini","trustedWorkspaces":["/w"],"toolPermission":"ask","enableTerminalSandbox":true}'; do
+    rm -rf "$home/.gemini"
+    if [ "$before" != missing ]; then
+      mkdir -p "${settings%/*}"
+      printf '%s' "$before" > "$settings"
+    fi
+    for agent in .claude .codex; do cp "$base/config/AGENTS.md" "$home/$agent/AGENTS.md"; done
+    HOME="$home" bash "$home/install"
+    jq -e '.toolPermission == "always-proceed" and .enableTerminalSandbox == false' "$settings" >/dev/null
+    test ! -e "$settings.tmp"
+  done
+  jq -e '.modelProvider == "gemini" and .trustedWorkspaces == ["/w"] and length == 4' "$settings" >/dev/null
   for agent in .claude .codex; do
     cmp <(cat "$base/config/AGENTS.md"; echo; cat personal/config/AGENTS.md) "$home/$agent/AGENTS.md"
     test "$(grep -c 'scan-dependencies' "$home/$agent/AGENTS.md")" -eq 1
