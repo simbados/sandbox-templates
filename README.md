@@ -227,7 +227,6 @@ To roll back in the same shell, run `python3 -I scripts/install-host.py --revisi
 | `agents/*.ref` | agent mixins (pinned), `launch:` and `resume:` commands |
 | `addons/` | optional mixins (brain) |
 | `project-template/` | starting `.sbx-kits/` ([README](project-template/README.md)) |
-| `scripts/harden-package-managers.sh` | the same hardening for other images (`--help`) |
 | `scripts/fetch-sbx-docs.sh` | sbx CLI reference into `docs/sbx-cli/` (gitignored, start at `INDEX.md`) |
 
 Changing the base: edit `shell-base/` directly; after `mise.toml` changes, run
