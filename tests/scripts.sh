@@ -177,8 +177,8 @@ chmod +x "$tmp/bin/"*
   test "$(cat "$current/REVISION")" = "$first"
   old=$(cd -P "$current" && pwd)
   export SBX_TEMPLATES_DIR=$PWD
-  "$dest/sbx-up" -y all +orch +brain "$tmp/project"
-  grep -Fq -- "--kit $old/personal --kit $old/addons/orch --kit $old/addons/brain" "$HOME/calls"
+  "$dest/sbx-up" -y all +brain "$tmp/project"
+  grep -Fq -- "--kit $old/personal --kit $old/addons/brain" "$HOME/calls"
   "$dest/sbx-work" -y shell "$tmp/project"
   grep -Fq -- "work--project-shell $old/shell-base" "$HOME/calls"
   for dir in "$HOME" "$dest" "$current" "$old/agents"; do
@@ -251,7 +251,7 @@ chmod +x "$tmp/bin/"*
 if command -v fish >/dev/null; then
   mkdir -p "$tmp/rr-state/sbx-up/"{mounts,addons}
   printf '/p:ro\n/w\n/r:ro\n' > "$tmp/rr-state/sbx-up/mounts/c-all"
-  printf 'orch\nbrain config\n' > "$tmp/rr-state/sbx-up/addons/c-all"
+  printf 'brain\nother config\n' > "$tmp/rr-state/sbx-up/addons/c-all"
   cat > "$tmp/rr-test.fish" <<'FISH'
 source host/rex/rr.fish
 function rex
@@ -283,7 +283,7 @@ FISH
 rex do close_projects
 sbx-up -b -y all /p/a
 sbx-up -b -y claude /p/b
-sbx-up -b -y -m /p/ -m /w:rw -m /r:ro all +orch /p/c
+sbx-up -b -y -m /p/ -m /w:rw -m /r:ro all +brain /p/c
 rex do open_named project=a
 rex do open_named project=c
 EXPECTED
@@ -405,8 +405,11 @@ fi
   mkdir -p "$project/.sbx-kits/custom" "$XDG_CONFIG_HOME/sbx-up" "$XDG_STATE_HOME/sbx-up/restore/work--work-app-all"
   touch "$project/.sbx-kits/custom/custom.yaml" "$XDG_STATE_HOME/sbx-up/restore/work--work-app-all/history"
   echo '* orch brain' > "$XDG_CONFIG_HOME/sbx-up/addons"
-  bin/sbx-up -y all "$project"
-  grep -q -- "--kit $root/personal --kit $root/addons/orch --kit $root/addons/brain" "$tmp/calls"
+  # orch is gone: a config that still lists it gives a note, not a stop.
+  bin/sbx-up -y all +orch "$project" 2>"$tmp/error"
+  test "$(grep -c 'skipping the add-on orch' "$tmp/error")" -eq 1
+  grep -q -- "--kit $root/personal --kit $root/addons/brain" "$tmp/calls"
+  if grep -q 'addons/orch' "$tmp/calls"; then fail; fi
   grep -q -- "--env-file $root/personal/session.env" "$tmp/calls"
   : > "$tmp/calls"
   mkdir -p "$tmp/parent/home"
@@ -440,6 +443,67 @@ fi
   rm "$XDG_CONFIG_HOME/sbx-up/addons"
 )
 
+
+# brain's hooks are off for reviewers: the stop hook's question would replace the findings.
+grep -q '^export BRAIN_SKIP_HOOKS=1; ' personal/skills/cross-review/SKILL.md
+grep -q BRAIN_SKIP_HOOKS addons/brain/brain
+
+# pick-reviewer: another agent with at least 30% left, the most first, else whoever has the most.
+(
+  export CODEX_HOME="$tmp/codex-home"
+  day="$CODEX_HOME/sessions/2026/01/01"
+  bin="$tmp/agents-bin"
+  mkdir -p "$day" "$bin"
+  printf '#!/bin/sh\n[ -z "$CODEX_FAILS" ]\n' > "$bin/codex"
+  # Fake agents: CLAUDE and AGY are percent used and percent left; empty fails like a missing login.
+  cat > "$bin/claude" <<'SH'
+#!/bin/sh
+[ -n "$CLAUDE" ] || { [ "$1" = -p ]; exit; }  # signed out, only `auth status` fails
+[ "$CLAUDE" != unknown ] || exit 0
+printf 'Your usage\n\nCurrent session: 1%% used\nCurrent week (all models): %s%% used\nCurrent week (Other): 99%% used\n' "$CLAUDE"
+SH
+  cat > "$bin/agy" <<'SH'
+#!/bin/sh
+[ -n "$AGY" ] || exit 1
+printf '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"remaining_fraction":0.%s},{"remaining_fraction":1}]},{"name":"Other","buckets":[{"remaining_fraction":0.01}]}]}}}' "$AGY"
+SH
+  chmod +x "$bin"/*
+  later=$(($(date +%s) + 3600))
+  #   limits FILE 5H_USED 5H_RESET WEEK_USED
+  limits() {
+    printf '{"payload":{"rate_limits":{"primary":{"used_percent":%s,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":%s,"window_minutes":10080,"resets_at":%s}}}}\n' \
+      "$2" "$3" "$4" "$later" >> "$day/$1.jsonl"
+  }
+  #   pick SELF EXPECTED_ORDER [EXPECTED_LINE]
+  pick() {
+    PATH="$bin" /usr/bin/python3 personal/skills/cross-review/pick-reviewer "$1" > "$tmp/pick"
+    test "$(tail -n 1 "$tmp/pick")" = "order: $2"
+    [ -z "${3:-}" ] || grep -qx "$3" "$tmp/pick"
+  }
+  export CLAUDE=11 AGY=72
+  pick claude 'agy codex claude' 'codex: usage unknown'
+  # The own agent comes after others with unknown usage, and loses a tie.
+  CLAUDE=unknown pick claude 'agy codex claude' 'claude: usage unknown'
+  CLAUDE=unknown AGY='' pick claude 'codex claude'
+  CLAUDE='' pick codex 'agy codex' "claude: can't run (not signed in or no usage left?)"
+  CLAUDE=80 AGY=20 pick claude 'codex agy claude'
+  CLAUDE=80 AGY=20 pick agy 'codex claude agy'
+  limits a 4 "$later" 83
+  pick claude 'agy claude codex' 'codex: 17% left'
+  pick codex 'claude agy codex' 'claude: 89% left'
+  AGY=29 pick claude 'claude agy codex' 'agy: 29% left'
+  AGY='' pick claude 'claude codex' "agy: can't run (not signed in or no usage left?)"
+  CODEX_FAILS=1 pick claude 'agy claude'
+  limits a 99 1 20  # the last line counts, and a limit that has reset is unused
+  pick claude 'codex agy claude' 'codex: 80% left'
+  # A newer session with empty limits or broken lines doesn't hide the older numbers.
+  printf '%s\n' '{"payload":{"rate_limits":{"primary":null,"secondary":null}}}' '{"rate_limits"' '{"payload":{"rate_limits":null}}' > "$day/b.jsonl"
+  touch -t 203001010000 "$day/b.jsonl"
+  pick claude 'codex agy claude' 'codex: 80% left'
+  rm "$bin/agy" "$bin/codex"
+  pick claude claude
+  if PATH="$bin" /usr/bin/python3 personal/skills/cross-review/pick-reviewer 2>/dev/null; then fail; fi
+)
 
 # Failing cases must never launch a session or remove a sandbox.
 #   refuse -r shell "$tmp/b/shop"

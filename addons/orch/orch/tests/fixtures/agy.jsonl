@@ -1,3 +1,0 @@
-{"event":"init","conversation_id":"22222222-2222-4222-8222-222222222222","init":{"cwd":"/repo"}}
-{"event":"step_update","step_update":{}}
-{"event":"result","result":{"conversation_id":"22222222-2222-4222-8222-222222222222","status":"done","response":"ok","structured_output":{"findings":[{"title":"percent() multiplies by 10","severity":"blocking","file":"calc.py","line":7,"detail":"Should be * 100."}]}}}

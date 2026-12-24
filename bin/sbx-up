@@ -29,8 +29,8 @@
 #                                            CMD (`reopen -- brew upgrade sbx`), reattach each
 #                                            terminal to its sandbox as it was (see below)
 #
-#   ADDON  an optional mixin from this repo's addons/ (addons/ADDON/ADDON.yaml), e.g. +orch for
-#          cross-agent reviews. Added only when asked for: here, or for a project in
+#   ADDON  an optional mixin from this repo's addons/ (addons/ADDON/ADDON.yaml), e.g. +brain for
+#          project tasks. Added only when asked for: here, or for a project in
 #          ~/.config/sbx-up/addons (see "Add-ons" below)
 #   PATH   project directory, mounted as the workspace (default: current directory); for kit and
 #          unlock, the project to act on. For kit, the
@@ -99,12 +99,12 @@
 # with a rebuild (-r), like the rest of the kit.
 #
 # Add-ons: addons/<name>/ holds a mixin (<name>.yaml, often with <name>.dockerfile) that most
-# sandboxes don't need, so shell-base stays small; addons/orch/ is orch and the cross-review skill.
-# `+orch` adds it to one start. To add it to every start of a project, list it in
+# sandboxes don't need, so shell-base stays small; addons/brain/ is the brain command and skill.
+# `+brain` adds it to one start. To add it to every start of a project, list it in
 # ${XDG_CONFIG_HOME:-~/.config}/sbx-up/addons, one line per project (* for every project), on the
 # host, so a project can't pick what gets installed into its own sandbox:
-#   ~/projects/shop   orch
-#   *                 orch
+#   ~/projects/shop   brain
+#   *                 brain
 # A sandbox keeps the kits it was created with: sbx-up records its add-ons in
 # ${XDG_STATE_HOME:-~/.local/state}/sbx-up/addons/<sandbox>, warns when you ask a reused one
 # for an add-on it doesn't have (add it with -r), and rebuild-open and reopen pass them on.
@@ -170,7 +170,7 @@
 # empty ~/.cache/sbx-up/sealed-claude, with --rm so sbx removes it once Claude Code exits.
 # `sbx-up all` runs shop-all with one --kit per agent (agents/antigravity.ref, agents/claude.ref,
 # agents/codex.ref) and `-- -l`: a bash in which `claude`, `agy` and `codex` are all installed.
-# `sbx-up all +orch` adds `--kit /path/to/sandbox-templates/addons/orch` after the agents.
+# `sbx-up all +brain` adds `--kit /path/to/sandbox-templates/addons/brain` after the agents.
 set -eo pipefail
 unset CDPATH
 
@@ -687,7 +687,7 @@ agent_resume() {
 }
 
 # Add-ons are the addons/<name>/ directories that hold <name>.yaml.
-#   addon_names  =>  orch
+#   addon_names  =>  brain
 addon_names() {
   local d
   for d in "$REPO"/addons/*/; do
@@ -700,8 +700,8 @@ addon_names() {
 # Prints the add-ons ~/.config/sbx-up/addons lists for a project, one per line: the lines whose
 # first field is the project's path (~ allowed) or *. Blank lines and # comments are skipped. The
 # path ends at the first space or tab, so a project path with spaces can't be listed (use *).
-#   "~/projects/shop  orch" and "* other"  =>  configured_addons /Users/me/projects/shop  =>  orch
-#                                                                                           other
+#   "~/projects/shop  brain" and "* other"  =>  configured_addons /Users/me/projects/shop  =>  brain
+#                                                                                            other
 configured_addons() {
   local file="${XDG_CONFIG_HOME:-$HOME/.config}/sbx-up/addons" where names path resolved
   [ -f "$file" ] || return 0
@@ -730,7 +730,7 @@ addons_record() {
 # " +a +b" for the add-ons a sandbox was asked for with +NAME, for the command that rebuilds or
 # reopens it. Add-ons from the config are left out: sbx-up reads the config again then, so one
 # removed from it stays removed.
-#   recorded_addons shop-all  (record: "orch" and "other config")  =>  ' +orch'
+#   recorded_addons shop-all  (record: "brain" and "other config")  =>  ' +brain'
 recorded_addons() {
   local file a src
   file="$(addons_record "$1")"
@@ -1271,6 +1271,7 @@ if [ -e "$ADDONS_CONFIG" ] && [ ! -r "$ADDONS_CONFIG" ]; then
 fi
 while IFS= read -r a; do CONFIG_ADDONS+=("$a"); done < <(
   if [ -n "$SEALED" ]; then configured_addons "*"; else configured_addons "$PROJECT"; fi)
+ORCH_NOTED=""
 WANT_ADDONS=()
 RECORD_LINES=()
 for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; do
@@ -1278,6 +1279,12 @@ for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; 
     ""|*/*|.*|*" "*) echo "sbx-up: not an add-on name: +$a" >&2; exit 2 ;;
   esac
   case " ${WANT_ADDONS[*]+${WANT_ADDONS[*]}} " in *" $a "*) continue ;; esac
+  # Removed add-on, still in configs and records: skip it, so no rebuild stops because of it.
+  if [ "$a" = orch ]; then
+    [ -n "$ORCH_NOTED" ] || echo "sbx-up: skipping the add-on orch: /cross-review is always included now; remove orch from $ADDONS_CONFIG if it is listed there" >&2
+    ORCH_NOTED=1
+    continue
+  fi
   if [ ! -f "$REPO/addons/$a/$a.yaml" ]; then
     echo "sbx-up: no add-on $a (addons/$a/$a.yaml); add-ons: $(addon_names | tr '\n' ' ' | sed 's/ $//')" >&2
     exit 2

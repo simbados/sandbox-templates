@@ -21,7 +21,5 @@ jobs:
           git checkout --quiet FETCH_HEAD
       - name: Test launchers and automation
         run: bash tests/scripts.sh
-      - name: Test orch with fake reviewers
-        run: python3 -m unittest discover -s addons/orch/orch/tests
       - name: Test the brain add-on
         run: python3 -m unittest discover -s addons/brain/tests

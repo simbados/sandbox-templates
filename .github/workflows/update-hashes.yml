@@ -156,7 +156,6 @@ jobs:
         if: steps.result.outputs.changed == 'true' && github.event_name == 'pull_request'
         run: |
           bash tests/scripts.sh
-          python3 -m unittest discover -s addons/orch/orch/tests
           python3 -m unittest discover -s addons/brain/tests
 
       - name: Fail if pins or generated Dockerfiles drifted outside a PR

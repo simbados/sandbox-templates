@@ -4,4 +4,7 @@
 FROM scratch
 COPY --chmod=0755 config/AGENTS.md config/git/gitconfig config/helix/config.toml /usr/share/personal/
 COPY --chmod=0755 config/compact-guidance config/install-personal config/git/gh-push-verified /usr/local/bin/
+COPY --chmod=0755 skills/cross-review /usr/share/personal/skills/cross-review
+# agy finds skills only in ~/.gemini/config/skills, which shell-base links to this directory.
+COPY --chmod=0755 skills/cross-review /usr/share/shell-base/agy-skills/cross-review
 COPY --chmod=0755 config/guidance-login.sh /etc/profile.d/sbx-guidance.sh

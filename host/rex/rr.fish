@@ -53,7 +53,7 @@ function rr --description 'rebuild all sandboxes and open all projects (rr open:
                 end
             end
             if test -f $state/sbx-up/addons/$p[5]
-                # "orch" was asked for with +orch; "orch config" comes from the config again.
+                # "brain" was asked for with +brain; "brain config" comes from the config again.
                 set addons (string replace -rf '^(\S+)\s*$' '+$1' <$state/sbx-up/addons/$p[5])
             end
             sbx-up $flags $p[2] $addons $p[3]
