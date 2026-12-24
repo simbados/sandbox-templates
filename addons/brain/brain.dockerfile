@@ -1,5 +1,7 @@
-# brain add-on: files only, layered by sbx on top of shell-base, like orch.dockerfile (see there
-# why FROM scratch, --chmod and nothing under /home/agent). brain runs with the system Python.
+# brain add-on: files only, layered by sbx on top of shell-base. FROM scratch has no shell, so
+# nothing runs here and modes come from --chmod (COPY would keep the checkout's). Nothing goes
+# under /home/agent: a layer from scratch would bring its own (root-owned) parent directories.
+# brain runs with the system Python.
 FROM scratch
 COPY --chmod=0755 skills/brain /usr/share/brain/skills/brain
 # agy finds skills only in ~/.gemini/config/skills, which shell-base links to this directory.

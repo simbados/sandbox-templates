@@ -45,10 +45,9 @@ Never force-push main. Workflow changes still require the user to push.
 
 ## Review
 
-Follow user then project preferences. Otherwise use cross-review before pushing
-(0 rounds trivial, 1 medium, up to 2 large). If unavailable use a fresh read-only
-subagent with only goal, diff and prior findings. Never self-review in the same context.
-Without subagents, run `orch review -r <you>` or disclose unavailable review.
+Follow user then project preferences. Otherwise use the cross-review skill once before
+pushing, except for trivial changes. Never self-review in the same context.
+If no review is possible, say so.
 Fix clear findings, retest, ask about unresolved issues and report review coverage in the PR.
 
 ## Docs

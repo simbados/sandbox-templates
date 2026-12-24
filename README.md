@@ -127,17 +127,32 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
 
 ## Add-ons
 
-`+orch` (cross-agent review, `/cross-review`; [README](addons/orch/orch/README.md)) and `+brain`
-(project tasks in `.brain/`, `brain --help`). Add to one start (`sbx-up all +orch`) or to every
-start in `~/.config/sbx-up/addons` (a new add-on needs `-r`):
+`+brain` keeps project tasks in `.brain/` (`brain --help`). Add it to one start (`sbx-up all +brain`)
+or to every start in `~/.config/sbx-up/addons` (a new add-on needs `-r`):
 
 ```
-~/projects/shop   orch
-*                 brain
+~/projects/shop   brain
 ```
+
+The first field is a project, or `*` for all of them.
 
 brain's hooks show the open tasks when a session starts and ask once per commit to update them.
 Claude Code, Codex and agy all get them. Rebuild shell-base too: agy's hooks file links through it.
+
+## Reviews
+
+`/cross-review` has another agent review the work before a push. It is part of `personal/`.
+
+- **By default one reviewer:** Codex if it has used less than 70% of its 5-hour and weekly limits,
+  else a fresh Claude. The numbers are from Codex's last run in the same sandbox, so use elsewhere
+  isn't counted. If Codex then hits its limit, Claude takes over.
+- **Or name them:** "review with agy and codex" runs exactly those.
+- **Reviewers run in normal mode** in their own worktree, so they can run tests. Afterwards the
+  main agent checks that its files, branch and remote branch are unchanged. That finds mistakes in
+  Git, not changes elsewhere.
+
+This replaces the `+orch` add-on. `sbx-up` skips `orch` in your add-ons with a note; remove it from
+`~/.config/sbx-up/addons`. Old reviews in a project's `.orch/` can be deleted.
 
 ## Mac installation
 
@@ -207,9 +222,9 @@ To roll back in the same shell, run `python3 -I scripts/install-host.py --revisi
 | Path | What |
 |---|---|
 | `shell-base/` | base kit: Debian, Docker, fish, mise, hardened package managers, dependency scanning, allow list |
-| `personal/` | sbx-up mixin for Git, Helix and personal agent guidance |
+| `personal/` | sbx-up mixin for Git, Helix, personal agent guidance and the cross-review skill |
 | `agents/*.ref` | agent mixins (pinned), `launch:` and `resume:` commands |
-| `addons/` | optional mixins (orch, brain) |
+| `addons/` | optional mixins (brain) |
 | `project-template/` | starting `.sbx-kits/` ([README](project-template/README.md)) |
 | `scripts/harden-package-managers.sh` | the same hardening for other images (`--help`) |
 | `scripts/fetch-sbx-docs.sh` | sbx CLI reference into `docs/sbx-cli/` (gitignored, start at `INDEX.md`) |

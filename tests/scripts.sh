@@ -177,8 +177,8 @@ chmod +x "$tmp/bin/"*
   test "$(cat "$current/REVISION")" = "$first"
   old=$(cd -P "$current" && pwd)
   export SBX_TEMPLATES_DIR=$PWD
-  "$dest/sbx-up" -y all +orch +brain "$tmp/project"
-  grep -Fq -- "--kit $old/personal --kit $old/addons/orch --kit $old/addons/brain" "$HOME/calls"
+  "$dest/sbx-up" -y all +brain "$tmp/project"
+  grep -Fq -- "--kit $old/personal --kit $old/addons/brain" "$HOME/calls"
   "$dest/sbx-work" -y shell "$tmp/project"
   grep -Fq -- "work--project-shell $old/shell-base" "$HOME/calls"
   for dir in "$HOME" "$dest" "$current" "$old/agents"; do
@@ -251,7 +251,7 @@ chmod +x "$tmp/bin/"*
 if command -v fish >/dev/null; then
   mkdir -p "$tmp/rr-state/sbx-up/"{mounts,addons}
   printf '/p:ro\n/w\n/r:ro\n' > "$tmp/rr-state/sbx-up/mounts/c-all"
-  printf 'orch\nbrain config\n' > "$tmp/rr-state/sbx-up/addons/c-all"
+  printf 'brain\nother config\n' > "$tmp/rr-state/sbx-up/addons/c-all"
   cat > "$tmp/rr-test.fish" <<'FISH'
 source host/rex/rr.fish
 function rex
@@ -274,7 +274,7 @@ FISH
 rex do close_projects
 sbx-up -b -y all /p/a
 sbx-up -b -y claude /p/b
-sbx-up -b -y -m /p/ -m /w:rw -m /r:ro all +orch /p/c
+sbx-up -b -y -m /p/ -m /w:rw -m /r:ro all +brain /p/c
 rex do open_named project=a
 rex do open_named project=c
 EXPECTED
@@ -387,8 +387,11 @@ fi
   mkdir -p "$project/.sbx-kits/custom" "$XDG_CONFIG_HOME/sbx-up" "$XDG_STATE_HOME/sbx-up/restore/work--work-app-all"
   touch "$project/.sbx-kits/custom/custom.yaml" "$XDG_STATE_HOME/sbx-up/restore/work--work-app-all/history"
   echo '* orch brain' > "$XDG_CONFIG_HOME/sbx-up/addons"
-  bin/sbx-up -y all "$project"
-  grep -q -- "--kit $root/personal --kit $root/addons/orch --kit $root/addons/brain" "$tmp/calls"
+  # orch is gone: a config that still lists it gives a note, not a stop.
+  bin/sbx-up -y all "$project" 2>"$tmp/error"
+  grep -q 'skipping the add-on orch' "$tmp/error"
+  grep -q -- "--kit $root/personal --kit $root/addons/brain" "$tmp/calls"
+  if grep -q 'addons/orch' "$tmp/calls"; then fail; fi
   grep -q -- "--env-file $root/personal/session.env" "$tmp/calls"
   : > "$tmp/calls"
   mkdir -p "$tmp/parent/home"
@@ -422,6 +425,37 @@ fi
   rm "$XDG_CONFIG_HOME/sbx-up/addons"
 )
 
+
+# codex-room: Codex reviews only with less than 70% used in every window that hasn't reset.
+(
+  export CODEX_HOME="$tmp/codex-home"
+  room="$root/personal/skills/cross-review/codex-room"
+  day="$CODEX_HOME/sessions/2026/01/01"
+  mkdir -p "$day" "$tmp/codex-bin"
+  printf '#!/bin/sh\n' > "$tmp/codex-bin/codex"; chmod +x "$tmp/codex-bin/codex"
+  later=$(($(date +%s) + 3600))
+  #   limits FILE 5H_USED 5H_RESET WEEK_USED
+  limits() {
+    printf '{"payload":{"rate_limits":{"primary":{"used_percent":%s,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":%s,"window_minutes":10080,"resets_at":%s}}}}\n' \
+      "$2" "$3" "$4" "$later" >> "$day/$1.jsonl"
+  }
+  check() {  # check EXIT TEXT
+    local rc=0
+    PATH="$tmp/codex-bin:$PATH" /usr/bin/python3 "$room" > "$tmp/room" || rc=$?
+    test "$rc" -eq "$1"; grep -q "$2" "$tmp/room"
+  }
+  rc=0; PATH="$tmp/none" /usr/bin/python3 "$room" > "$tmp/room" || rc=$?
+  test "$rc" -eq 1; grep -q 'not installed' "$tmp/room"
+  check 0 unknown
+  limits a 99 "$later" 10; check 1 '99% of 5h, 10% of 168h used, no room'
+  limits a 4 "$later" 81; check 1 'no room'      # the last line counts
+  limits a 99 1 69; check 0 '0% of 5h, 69% of 168h used, has room'
+  limits a 70 "$later" 1; check 1 'no room'
+  # A newer session with empty limits or broken lines doesn't hide the older numbers.
+  printf '%s\n' '{"payload":{"rate_limits":{"primary":null,"secondary":null}}}' '{"rate_limits"' '{"payload":{"rate_limits":null}}' > "$day/b.jsonl"
+  touch -d '+1 minute' "$day/b.jsonl" 2>/dev/null || touch "$day/b.jsonl"
+  check 1 '70% of 5h'
+)
 
 # Failing cases must never launch a session or remove a sandbox.
 #   refuse -r shell "$tmp/b/shop"
