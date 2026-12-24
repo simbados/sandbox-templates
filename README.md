@@ -223,7 +223,7 @@ To roll back in the same shell, run `python3 -I scripts/install-host.py --revisi
 | Path | What |
 |---|---|
 | `shell-base/` | base kit: Debian, Docker, fish, mise, hardened package managers, dependency scanning, allow list |
-| `personal/` | sbx-up mixin for Git, Helix, personal agent guidance and the cross-review skill |
+| `personal/` | sbx-up mixin for Git, Helix, terminal settings for Claude Code and Codex, personal agent guidance and the cross-review skill |
 | `agents/*.ref` | agent mixins (pinned), `launch:` and `resume:` commands |
 | `addons/` | optional mixins (brain) |
 | `project-template/` | starting `.sbx-kits/` ([README](project-template/README.md)) |
