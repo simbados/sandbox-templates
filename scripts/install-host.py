@@ -11,7 +11,9 @@ SOURCE = Path(__file__).resolve().parents[1]
 COMMANDS = ("sbx-up", "sbx-work", "sbx-gh-token")
 SCRIPTS = tuple("bin/" + name for name in COMMANDS) + ("lib/sandbox.sh",)
 FILES = SCRIPTS + ("agents", "shell-base",
-         "personal", "addons", "project-template", "host/shortcuts.fish", "scripts/export-work.sh")
+         "personal", "addons", "project-template", "host/shortcuts.fish", "host/rex", "scripts/export-work.sh")
+# Links below ~/.config into the release. Optional: they never stop the commands from updating.
+CONFIG = {"rex/workspaces.lua": "host/rex/workspaces.lua", "fish/functions/rr.fish": "host/rex/rr.fish"}
 
 
 def git(*args):
@@ -46,6 +48,45 @@ def stage(commit, dest):
     for script in SCRIPTS:
         subprocess.run(["/bin/bash", "-n", str(dest / script)], check=True)
     (dest / "REVISION").write_text(commit + "\n")
+
+
+# Links the Rex files after the new release is active. A problem here is printed, never raised.
+# Example: link_config(home / ".config", current, False, release.name) creates
+#   ~/.config/rex/workspaces.lua -> .../current/host/rex/workspaces.lua
+# A symlinked folder (dotfile managers) can lead into a repo that a sandbox mounts, so nothing is written there.
+def link_config(config, current, replace, suffix):
+    for name, file in CONFIG.items():
+        path, target = config / name, current / file
+        folders = [config, *reversed([p for p in path.parents if config in p.parents])]
+        try:
+            linked = next((folder for folder in folders if folder.is_symlink()), None)
+            ours = path.is_symlink() and os.readlink(path) == str(target)
+            if not target.exists():  # a release from before host/rex
+                if ours and linked:
+                    print(f"{path} leads nowhere now, this release has no {file}. Remove it yourself: {linked} is a symlink")
+                elif ours:
+                    path.unlink()
+                    print(f"Removed {path}: this release has no {file}")
+                if ours and path.suffix == ".lua":
+                    print("Rex can't load its config while init.lua requires it: comment that part out, then rex config reload")
+                continue
+            if ours:
+                continue
+            if linked:
+                print(f"Skipped {path}: {linked} is a symlink. To link it yourself: ln -s '{target}' '{path}'")
+                continue
+            for folder in folders:
+                folder.mkdir(mode=0o700, exist_ok=True)
+            if path.is_symlink() or path.exists():
+                if not replace or not (path.is_symlink() or path.is_file()):
+                    print(f"Skipped {path}: it exists. Inspect it, then use --replace to back it up")
+                    continue
+                backup = path.with_name("." + path.name + ".bak-" + suffix)
+                path.rename(backup)
+                print(f"Saved {path} as {backup}")
+            path.symlink_to(target)
+        except OSError as error:
+            print(f"Skipped {path}: {error}")
 
 
 # Example: install(False) refuses to replace an unmanaged ~/.local/bin/sbx-up.
@@ -94,6 +135,7 @@ def install(replace, revision="HEAD"):
             print(f"Saved {path} as {backup}")
         path.symlink_to(target)
     print(f"Installed {commit} in {release}")
+    link_config(local.parent / ".config", current, replace, release.name)
 
 
 if __name__ == "__main__":

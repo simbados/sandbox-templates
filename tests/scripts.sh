@@ -105,6 +105,7 @@ else
   # FAIL_RM: rm fails for sandbox names matching this pattern.
   if [[ $1 == rm && -n ${FAIL_RM:-} && $3 =~ ^($FAIL_RM)$ ]]; then exit 1; fi
   # FAIL_CREATE: create fails for sandbox names matching this pattern.
+  if [[ $1 == create && -n ${INTERRUPT:-} ]]; then exit 130; fi
   if [[ $1 == create && -n ${FAIL_CREATE:-} && $* =~ --name\ ($FAIL_CREATE)\  ]]; then exit 1; fi
   case "$1 $2" in
     "port ls") echo "${PORTS_JSON:-[]}" ;;
@@ -136,7 +137,7 @@ chmod +x "$tmp/bin/"*
   current="$HOME/.local/share/sbx-templates/current"
   mkdir -p "$dest" "$tmp/source/bin" "$tmp/source/scripts" "$tmp/source/host" "$tmp/project"
   cp -R lib agents shell-base personal project-template addons "$tmp/source/"
-  cp host/shortcuts.fish "$tmp/source/host/"
+  cp -R host/shortcuts.fish host/rex "$tmp/source/host/"
   cp scripts/{install-host.py,export-work.sh} "$tmp/source/scripts/"
   cp bin/sbx-{up,work,gh-token} "$tmp/source/bin/"
   cd "$tmp/source"
@@ -150,6 +151,9 @@ chmod +x "$tmp/bin/"*
 
   # Migrate both an old standalone copy and a link into the checkout, only on request.
   echo previous > "$dest/sbx-up"
+  functions="$HOME/.config/fish/functions"
+  mkdir -p "$functions"
+  echo previous > "$functions/rr.fish"
   ln -s "$PWD/bin/sbx-work" "$dest/sbx-work"
   ln -s "$PWD/bin/sbx-gh-token" "$dest/sbx-gh-token"
   if install_host 2>"$tmp/error"; then fail; fi
@@ -160,6 +164,10 @@ chmod +x "$tmp/bin/"*
   touch personal/private-file
   install_host --replace
   grep -qx previous "$dest"/.sbx-up.bak-*
+  grep -qx previous "$functions"/.rr.fish.bak-*
+  test "$functions/rr.fish" -ef "$current/host/rex/rr.fish"
+  test "$HOME/.config/rex/workspaces.lua" -ef "$current/host/rex/workspaces.lua"
+  test ! -e "$HOME/.config/rex/init.lua"
   test -L "$dest"/.sbx-work.bak-*
   test -L "$dest"/.sbx-gh-token.bak-*
   test ! "$dest/sbx-gh-token" -ef "$PWD/bin/sbx-gh-token"
@@ -190,6 +198,44 @@ chmod +x "$tmp/bin/"*
   install_host --revision "$first"
   test "$(cat "$current/REVISION")" = "$first"
 
+  # Rolling back to a release without the Rex files removes the links, an update brings them back.
+  git rm -rqf host/rex
+  git commit -qm 'before rex' -- host/rex
+  before_rex=$(git rev-parse HEAD)
+  git revert --no-edit HEAD >/dev/null
+  rex_link="$HOME/.config/rex/workspaces.lua"
+  echo '-- mine' > "$HOME/.config/rex/init.lua"
+  install_host --revision "$before_rex" > "$tmp/rollback"
+  grep -q 'comment that part out' "$tmp/rollback"
+  test ! -L "$rex_link" && test ! -L "$functions/rr.fish"
+  test "$dest/sbx-up" -ef "$current/bin/sbx-up"
+  install_host
+  test "$rex_link" -ef "$current/host/rex/workspaces.lua" && test "$functions/rr.fish" -ef "$current/host/rex/rr.fish"
+  grep -qx -- '-- mine' "$HOME/.config/rex/init.lua"
+
+  # A symlinked config folder is never written to, and the commands still update.
+  mv "$HOME/.config/rex" "$tmp/dotfiles"
+  rm "$tmp/dotfiles/workspaces.lua"
+  ln -s "$tmp/dotfiles" "$HOME/.config/rex"
+  install_host --revision "$first" > "$tmp/skipped"
+  grep -q "Skipped .*workspaces.lua: .*/.config/rex is a symlink" "$tmp/skipped"
+  test ! -e "$tmp/dotfiles/workspaces.lua"
+  test "$(cat "$current/REVISION")" = "$first"
+  # A link made there by hand is reported on a rollback, not removed.
+  ln -s "$current/host/rex/workspaces.lua" "$tmp/dotfiles/workspaces.lua"
+  install_host --revision "$before_rex" > "$tmp/rollback"
+  grep -q 'leads nowhere now' "$tmp/rollback" && grep -q 'comment that part out' "$tmp/rollback"
+  if grep -q 'ln -s' "$tmp/rollback"; then exit 1; fi
+  test -L "$tmp/dotfiles/workspaces.lua"
+
+  # Your own files, or a file in place of a folder, never stop an update of the commands.
+  rm "$HOME/.config/rex"; echo file > "$HOME/.config/rex"
+  echo mine > "$functions/rr.fish"
+  install_host --revision "$first" > "$tmp/skipped"
+  test "$(cat "$current/REVISION")" = "$first"
+  grep -q 'Skipped .*rr.fish: it exists' "$tmp/skipped" && grep -q 'Skipped .*workspaces.lua' "$tmp/skipped"
+  grep -qx mine "$functions/rr.fish" && grep -qx file "$HOME/.config/rex"
+
   # Reject a committed link out of a kit before changing the active release.
   prior=$(readlink "$current")
   ln -s "$tmp/source" personal/outside
@@ -200,6 +246,108 @@ chmod +x "$tmp/bin/"*
   test "$(readlink "$current")" = "$prior"
   "$dest/sbx-up" -n shell "$tmp/project" >/dev/null
 )
+
+# rr rebuilds every exported project with its recorded mounts and add-ons, then opens the built ones.
+if command -v fish >/dev/null; then
+  mkdir -p "$tmp/rr-state/sbx-up/"{mounts,addons}
+  printf '/p:ro\n/w\n/r:ro\n' > "$tmp/rr-state/sbx-up/mounts/c-all"
+  printf 'orch\nbrain config\n' > "$tmp/rr-state/sbx-up/addons/c-all"
+  cat > "$tmp/rr-test.fish" <<'FISH'
+source host/rex/rr.fish
+function rex
+    if test "$argv[2]" = export_projects
+        printf 'a\tall\t/p/a\t\ta-all\nb\tclaude\t/p/b\t\tb-claude\nc\tall\t/p/c\t/p/\tc-all\n' > (string replace file= '' $argv[3])
+    else
+        echo "rex $argv"
+    end
+end
+function sbx-up
+    echo "sbx-up $argv"
+    test "$argv[-1]" != /p/b; or return $B_FAILS
+end
+rr $argv
+FISH
+  rr() { XDG_STATE_HOME="$tmp/rr-state" fish --no-config "$tmp/rr-test.fish" "$@" >"$tmp/rr" 2>"$tmp/error"; }
+  if B_FAILS=1 rr; then exit 1; fi
+  grep -q 'Not rebuilt or opened: b ' "$tmp/error"
+  diff "$tmp/rr" - <<'EXPECTED'
+rex do close_projects
+sbx-up -b -y all /p/a
+sbx-up -b -y claude /p/b
+sbx-up -b -y -m /p/ -m /w:rw -m /r:ro all +orch /p/c
+rex do open_named project=a
+rex do open_named project=c
+EXPECTED
+  # Ctrl-C (130 from sbx-up) stops rr: nothing else is rebuilt or opened.
+  rc=0; B_FAILS=130 rr || rc=$?
+  test "$rc" -eq 130
+  test "$(tail -n 1 "$tmp/rr")" = 'sbx-up -b -y claude /p/b'
+  B_FAILS=1 rr open
+  diff "$tmp/rr" - <<'EXPECTED'
+rex do close_projects
+rex do open_named project=a
+rex do open_named project=b
+rex do open_named project=c
+EXPECTED
+else
+  echo 'skipped the rr test: no fish'
+fi
+
+# The Rex module against a fake Rex that prints what would be typed.
+if command -v lua5.4 >/dev/null; then
+  cat > "$tmp/rex.lua" <<'LUA'
+package.path = "host/rex/?.lua"
+local actions, sessions, blocks = {}, {}, 0
+rex = { json = { decode = function(v) return v end }, action = function(a) actions[a.name] = a.run end }
+function rex.exec(a)
+  local out = ""
+  if a[2] == "ls" and a[1] == "sbx" then out = os.getenv("SANDBOXES")
+  elseif a[2] == "ls" then out = { sessions = sessions }
+  elseif a[2] == "new" then sessions[1] = { label = a[3], session_id = "s1" }; out = { session_id = "s1" }
+  elseif a[2] == "block" then out = "b0\n"
+  elseif a[2] == "run" then blocks = blocks + 1; out = { block_ids = { "b" .. blocks } }
+  elseif a[2] == "session" then sessions[1].label = a[5]
+  elseif a[2] == "send" then print(a[7]) end
+  return { ok = true, stdout = out, stderr = "" }
+end
+require("workspaces")(load("return " .. arg[1])())
+if arg[2] then
+  local ok, err = pcall(actions.open_named, nil, { project = arg[2] })
+  if not ok then print("error: " .. err) end
+  print("sessions: " .. #sessions)
+else
+  actions.export_projects(nil, { file = "/dev/stdout" })
+end
+LUA
+  module() { HOME=/h SHELL=/bin/zsh SANDBOXES=$'shop-all\nmy-shop-claude\n' lua5.4 "$tmp/rex.lua" "$@"; }
+  test "$(module '{ { name = "shop", serve = "npm run dev", watcher = "npm run watch -- --all" } }' shop)" = "sbx-up -y -C all claude /h/projects/shop
+sbx-up -y -C all codex /h/projects/shop
+sbx-up -y -C all antigravity /h/projects/shop
+sbx-up -y all /h/projects/shop -- -lc 'npm run dev'
+npm run watch -- --all
+sessions: 1"
+  # The sandbox is named after the folder, not after the project.
+  test "$(module '{ { name = "x", kit = "claude", path = "~/work/My_Shop/", watcher = { "a", "b c" } } }' x)" = "sbx-up -y -C claude /h/work/My_Shop/
+a 'b c'
+sessions: 1"
+  # A command that can't be typed is refused before anything opens.
+  module '{ { name = "shop", serve = "node -e '"'x'"'" } }' shop > "$tmp/refused"
+  grep -q "^error: quotes" "$tmp/refused" && grep -qx 'sessions: 0' "$tmp/refused"
+  test "$(module '{ { name = "a", mount = "~/lib" } }')" = $'a\tall\t/h/projects/a\t/h/lib\ta-all'
+  # Same sandbox names as sbx-up.
+  (
+    REPO=$root
+    source lib/sandbox.sh
+    for kit in all claude codex,claude antigravity.codex.antigravity; do
+      flavor=$kit; case "$kit" in *[,.]*) flavor=$(list_flavor "$kit") ;; esac
+      for dir in shop My_App 'a--b_' sealed sealed-x _x.y ___ sealedx; do
+        test "$(module "{ { name = 'n', kit = '$kit', path = '/w/$dir' } }" | cut -f5)" = "$(sandbox_name "/w/$dir" "$flavor")"
+      done
+    done
+  )
+else
+  echo 'skipped the Rex module test: no lua5.4'
+fi
 
 # The exported launcher has only the shared base, official agents and shared code.
 (
@@ -587,6 +735,12 @@ test "$(calls | tail -n 1)" = 'rm -f try--keep-claude'
 if FAIL_RM='try--.*' bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt next to a leftover test" >&2; exit 1; fi
 grep -q "test sandbox can't be removed.*sbx rm -f try--[0-9a-f]*-keep-claude" "$tmp/error2"
 if grep -q ' keep-claude' "$tmp/calls"; then echo "touched next to a leftover test" >&2; exit 1; fi
+# Ctrl-C during the test is passed on, so rr stops instead of rebuilding the next project.
+: > "$tmp/calls"; rc=0
+INTERRUPT=1 bin/sbx-up -y -b claude "$keep" 2>"$tmp/error2" || rc=$?
+test "$rc" -eq 130
+grep -q 'interrupted, nothing removed' "$tmp/error2"
+if grep -q ' keep-claude' "$tmp/calls"; then echo "touched after an interrupt" >&2; exit 1; fi
 # The sandbox is replaced or removed during the test, or while its conversations are saved: hands off.
 for later in LS_TRIED='[{"name":"keep-claude","workspaces":["/elsewhere"]}]' LS_TRIED='[]' \
     LS_SAVED='[{"name":"keep-claude","workspaces":["/elsewhere"]}]'; do

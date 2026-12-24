@@ -953,6 +953,7 @@ try_sandbox() {
   ) || rc=$?
   case "$rc" in
     0) return 0 ;;
+    130) echo "sbx-up: $1: interrupted, nothing removed" >&2; return 130 ;;  # so rr stops too
     99) echo "sbx-up: $1: the new build works, but its test sandbox can't be removed, so nothing was rebuilt; run: sbx rm -f $try" >&2
         return 1 ;;
   esac
@@ -1335,7 +1336,7 @@ KITS+=(--env-file "$REPO/personal/session.env")
 if [ -n "$TRY_ONLY" ] || { [ -n "$EXISTS" ] && [ -z "$REUSE$SKIP_TRY" ] &&
    { [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ]; }; }; then
   [ -z "$SEALED" ] || run mkdir -p "$PROJECT"
-  try_sandbox "$NAME" || exit 1
+  try_sandbox "$NAME" || exit $?
   [ -z "$TRY_ONLY" ] || exit 0
   [ -n "$DRY_RUN" ] || recheck_sandbox  # the test can take minutes
 fi

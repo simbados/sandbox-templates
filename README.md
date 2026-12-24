@@ -68,6 +68,37 @@ Copy them from `~/.local/share/sbx-templates/current/host/shortcuts.fish` into `
 | `spp 8080` | publish a port of this project's sandbox (prefers `<project>-all`) |
 | `snet pypi.org` | allow hosts for this project's sandbox only |
 
+### Rex workspaces
+
+`rr` rebuilds every project's sandbox and opens each project in its Rex layout. `rr open` only opens
+them, for example after a restart.
+
+Both start **without asking** and first close every project session, including agents still at work.
+`rr` also ends everything else running in those sandboxes, such as an `se` tab. So run it outside
+the project sessions. Ctrl-C during a test build stops `rr` and keeps that sandbox.
+
+A rebuild keeps the mounts and add-ons a sandbox was created with. To drop one, rebuild that
+sandbox yourself once without it: `sbx-up -r all`.
+
+The installer links `workspaces.lua` and `rr.fish` into `~/.config`. The project list stays yours, in
+`~/.config/rex/init.lua` (all options are at the top of `host/rex/workspaces.lua`):
+
+```lua
+require("workspaces")({
+  { name = "shop" },
+  { name = "blog", serve = "npm run dev" },
+})
+rex.bind("alt+cmd+o", "open_project")
+```
+
+Then `rex config check; and rex config reload`, also after each update of this repo.
+
+- **Symlinked `~/.config`, `~/.config/rex` or `~/.config/fish`** (dotfile managers): the installer
+  skips the link and prints the command to make it yourself. Remove it yourself on a rollback.
+- **Your own `rr.fish` or `workspaces.lua`** stays, unless you install with `--replace` (backed up).
+- **Rolling back to a release without `host/rex`** removes both links. Rex then can't load its config
+  until you comment out the `require("workspaces")` part of `init.lua`.
+
 ### Rebuilding open tabs
 
 A rebuild first creates a second sandbox (`try--<random>-<name>`) from the current kits and removes it again.
@@ -110,9 +141,9 @@ Claude Code, Codex and agy all get them. Rebuild shell-base too: agy's hooks fil
 
 ## Mac installation
 
-Use Git, Python 3, jq and a working `sbx version`. Keep the installer, release store and
-`~/.local/bin` outside all sandbox mounts. A sandbox that can edit a launcher or its library
-can run code on your Mac. Never run the installer from a sandbox-writable checkout.
+Use Git, Python 3, jq and a working `sbx version`. Keep the installer, release store,
+`~/.local/bin`, `~/.config/rex` and `~/.config/fish` outside all sandbox mounts. A sandbox that can
+edit a launcher, its library or these configs can run code on your Mac. Never run the installer from a sandbox-writable checkout.
 
 Remove the development checkout's `bin` from your fish PATH and any old `SBX_TEMPLATES_DIR` setting.
 Make a separate host-only clone and check the full commit ID against the reviewed revision.
@@ -144,7 +175,7 @@ sbx-up -n shell
 
 ### Updates and rollback
 
-All three commands use one release under `~/.local/share/sbx-templates/current`.
+All three commands and the Rex files use one release under `~/.local/share/sbx-templates/current`.
 Installation copies committed files only. It leaves existing sandboxes and old releases alone.
 Record the previous ID, fetch and inspect the new revision.
 
