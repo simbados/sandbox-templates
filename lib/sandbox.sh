@@ -38,9 +38,10 @@ contains() {
   inside "$2" "$1" || { [ -e "/System/Volumes/Data$2" ] && inside "/System/Volumes/Data$2" "$1"; }
 }
 
-# Project files the host trusts, relative to the project: git runs the hooks and obeys the config,
+# Project files the host trusts, relative to the project: git runs the hooks and obeys config,
+# config.worktree and commondir (which can otherwise redirect config/hooks to a writable path),
 # and sbx-up builds the next sandbox from .sbx-kits/. Locked before every start (set_lock).
-LOCK_PATHS=(.git/hooks .git/config .sbx-kits)
+LOCK_PATHS=(.git/hooks .git/config .git/config.worktree .git/commondir .sbx-kits)
 
 # Prints the LOCK_PATHS that exist in a project, one per line.
 #   ~/projects/shop (a git repo without .sbx-kits/)  =>  .git/hooks
@@ -78,6 +79,14 @@ set_lock() {
       exit 1
     fi
   done
+  if [ "$flag" = uchg ] && [ -d "$project/.git" ] && [ -e "$project/.git/commondir" ]; then
+    if [ ! -f "$project/.git/commondir" ] ||
+       { ! cmp -s "$project/.git/commondir" <(printf '.\n') &&
+         ! cmp -s "$project/.git/commondir" <(printf '.'); }; then
+      echo "${LAUNCHER:-sbx-up}: refusing unexpected $project/.git/commondir (expected '.')" >&2
+      exit 1
+    fi
+  fi
   while IFS= read -r path; do paths+=("$path"); done < <(existing_lock_paths "$project")
   # chflags -R locks a symlink, not its target: a hook linked to a file the sandbox can edit would
   # stay writable and still run on the host. So nothing inside a locked path may be a symlink.
@@ -89,8 +98,10 @@ set_lock() {
   fi
   if [ "$flag" = uchg ]; then
     [ -e "$project/.sbx-kits" ] || paths+=(.sbx-kits)
-    if [ -d "$project/.git" ] && [ ! -e "$project/.git/hooks" ]; then
-      paths+=(.git/hooks)
+    if [ -d "$project/.git" ]; then
+      for path in .git/hooks .git/config .git/config.worktree .git/commondir; do
+        [ -e "$project/$path" ] || paths+=("$path")
+      done
     fi
   fi
   [ ${#paths[@]} -gt 0 ] || return 0
@@ -100,7 +111,13 @@ set_lock() {
   fi
   for path in "${paths[@]}"; do
     if [ "$flag" = uchg ] && [ ! -e "$project/$path" ]; then
-      run mkdir -p "$project/$path" || exit 1
+      case "$path" in
+        .git/config|.git/config.worktree) run touch "$project/$path" || exit 1 ;;
+        .git/commondir)
+          if [ -n "$DRY_RUN" ]; then printf "printf '.\\\\n' > %q\n" "$project/$path"
+          else printf '.\n' > "$project/$path" || exit 1; fi ;;
+        *) run mkdir -p "$project/$path" || exit 1 ;;
+      esac
     fi
   done
   ( cd "$project" && run chflags -R "$flag" "${paths[@]}" ) ||
@@ -119,8 +136,13 @@ tilde() {
 # The paths set_lock locks in a project, on one line, as the prompt shows them.
 #   lock_list ~/projects/notes (git, no .sbx-kits/)  =>  .git/hooks .git/config .sbx-kits (new, empty)
 lock_list() {
-  local locks
+  local locks path
   locks="$(existing_lock_paths "$1" | tr '\n' ' ')"
+  if [ -d "$1/.git" ]; then
+    for path in .git/hooks .git/config .git/config.worktree .git/commondir; do
+      [ -e "$1/$path" ] || [ -L "$1/$path" ] || locks+="$path (new) "
+    done
+  fi
   [ -e "$1/.sbx-kits" ] || [ -L "$1/.sbx-kits" ] || locks+=".sbx-kits (new, empty) "
   printf '%s\n' "${locks% }"
 }

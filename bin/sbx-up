@@ -88,13 +88,14 @@
 # A reused sandbox keeps the kits it was created with, so the prompt says so instead of listing them.
 #
 # Before starting shell or claude, sbx-up makes the project files that the host trusts read-only
-# with macOS's user immutable flag (chflags -R uchg): .git/hooks and .git/config, which git on the
-# host would run or obey, and .sbx-kits/, which the next sandbox is built from. The flag holds
-# through the sandbox's mount, so nothing inside the sandbox can change them. git on the host can't
-# write them either (e.g. `git config`, `git push -u`); `sbx-up unlock` clears the flag for that,
-# and the next sbx-up start sets it again. If chflags fails, sbx-up doesn't start the sandbox.
-# A project without .sbx-kits/ gets an empty one, locked like the rest: otherwise the sandbox could
-# create .sbx-kits/<name>/<name>.yaml and the next start would build the sandbox from it.
+# with macOS's user immutable flag (chflags -R uchg): .git/hooks, .git/config, .git/config.worktree
+# and .git/commondir (or .git in a worktree), which git on the host would run or obey, and
+# .sbx-kits/, which the next sandbox is built from. Missing protected files are created first
+# (.git/commondir with '.') so the sandbox can't create them. The flag holds through the sandbox's
+# mount, so nothing inside the sandbox can change them. git on the host can't write them either
+# (e.g. `git config`, `git push -u`); `sbx-up unlock` clears the flag for that, and the next sbx-up
+# start sets it again. If chflags fails, sbx-up doesn't start the sandbox. Run host git from the
+# main checkout, not inside sandbox-writable subdirectories such as .worktrees/.
 # The scanner in shell-base/skills/ ships inside the base (agent-skill@1), so it changes
 # with a rebuild (-r), like the rest of the kit.
 #
