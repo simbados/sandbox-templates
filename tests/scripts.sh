@@ -256,7 +256,8 @@ if command -v fish >/dev/null; then
 source host/rex/rr.fish
 function rex
     if test "$argv[2]" = export_projects
-        printf 'a\tall\t/p/a\t\ta-all\nb\tclaude\t/p/b\t\tb-claude\nc\tall\t/p/c\t/p/\tc-all\n' > (string replace file= '' $argv[3])
+        printf 'a\tall\t/p/a\t\ta-all\nb\tclaude\t/p/b\t\tb-claude\nc\tall\t/p/c\t/p/\tc-all\n'$LIST_END > (string replace file= '' $argv[3])
+        return $EXPORT_FAILS
     else
         echo "rex $argv"
     end
@@ -267,7 +268,15 @@ function sbx-up
 end
 rr $argv
 FISH
-  rr() { XDG_STATE_HOME="$tmp/rr-state" fish --no-config "$tmp/rr-test.fish" "$@" >"$tmp/rr" 2>"$tmp/error"; }
+  export LIST_END='end\n' EXPORT_FAILS=0
+  mkdir "$tmp/rr-tmp"
+  rr() { TMPDIR="$tmp/rr-tmp" XDG_STATE_HOME="$tmp/rr-state" fish --no-config "$tmp/rr-test.fish" "$@" >"$tmp/rr" 2>"$tmp/error"; }
+  # A failed or cut-off export stops rr before it closes anything.
+  if EXPORT_FAILS=1 rr; then exit 1; fi
+  test ! -s "$tmp/rr"; grep -q 'nothing was closed' "$tmp/error"
+  if LIST_END='' rr open; then exit 1; fi
+  test ! -s "$tmp/rr"; grep -q 'nothing was closed' "$tmp/error"
+  test -z "$(ls -A "$tmp/rr-tmp")"
   if B_FAILS=1 rr; then exit 1; fi
   grep -q 'Not rebuilt or opened: b ' "$tmp/error"
   diff "$tmp/rr" - <<'EXPECTED'
@@ -316,7 +325,8 @@ if arg[2] then
   if not ok then print("error: " .. err) end
   print("sessions: " .. #sessions)
 else
-  actions.export_projects(nil, { file = "/dev/stdout" })
+  local ok, err = pcall(actions.export_projects, nil, { file = os.getenv("EXPORT") or "/dev/stdout" })
+  if not ok then print("error: " .. err) end
 end
 LUA
   module() { HOME=/h SHELL=/bin/zsh SANDBOXES=$'shop-all\nmy-shop-claude\n' lua5.4 "$tmp/rex.lua" "$@"; }
@@ -333,7 +343,15 @@ sessions: 1"
   # A command that can't be typed is refused before anything opens.
   module '{ { name = "shop", serve = "node -e '"'x'"'" } }' shop > "$tmp/refused"
   grep -q "^error: quotes" "$tmp/refused" && grep -qx 'sessions: 0' "$tmp/refused"
-  test "$(module '{ { name = "a", mount = "~/lib" } }')" = $'a\tall\t/h/projects/a\t/h/lib\ta-all'
+  test "$(module '{ { name = "a", mount = "~/lib" } }')" = $'a\tall\t/h/projects/a\t/h/lib\ta-all\nend'
+  # Relative paths and separators of the export are refused when the config loads.
+  for bad in 'path = "work/a"' 'path = "~"' 'mount = "lib"' 'path = "/w/a\tb"' 'mount = "/w\n/b"' 'kit = "all\t"' \
+    'sandbox = "a\nb"' 'path = 1'; do
+    if module "{ { name = 'a', $bad } }" >"$tmp/refused" 2>&1; then echo "accepted $bad" >&2; exit 1; fi
+    grep -q 'workspaces: .* must ' "$tmp/refused"
+  done
+  if module '{ { name = "a\tb" } }' >/dev/null 2>&1; then exit 1; fi
+  if test -c /dev/full; then EXPORT=/dev/full module '{ { name = "a" } }' | grep -q '^error: export failed'; fi
   # Same sandbox names as sbx-up.
   (
     REPO=$root
@@ -341,7 +359,7 @@ sessions: 1"
     for kit in all claude codex,claude antigravity.codex.antigravity; do
       flavor=$kit; case "$kit" in *[,.]*) flavor=$(list_flavor "$kit") ;; esac
       for dir in shop My_App 'a--b_' sealed sealed-x _x.y ___ sealedx; do
-        test "$(module "{ { name = 'n', kit = '$kit', path = '/w/$dir' } }" | cut -f5)" = "$(sandbox_name "/w/$dir" "$flavor")"
+        test "$(module "{ { name = 'n', kit = '$kit', path = '/w/$dir' } }" | head -n 1 | cut -f5)" = "$(sandbox_name "/w/$dir" "$flavor")"
       done
     done
   )
