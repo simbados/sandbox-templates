@@ -1271,6 +1271,7 @@ if [ -e "$ADDONS_CONFIG" ] && [ ! -r "$ADDONS_CONFIG" ]; then
 fi
 while IFS= read -r a; do CONFIG_ADDONS+=("$a"); done < <(
   if [ -n "$SEALED" ]; then configured_addons "*"; else configured_addons "$PROJECT"; fi)
+ORCH_NOTED=""
 WANT_ADDONS=()
 RECORD_LINES=()
 for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; do
@@ -1280,7 +1281,8 @@ for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; 
   case " ${WANT_ADDONS[*]+${WANT_ADDONS[*]}} " in *" $a "*) continue ;; esac
   # Removed add-on, still in configs and records: skip it, so no rebuild stops because of it.
   if [ "$a" = orch ]; then
-    echo "sbx-up: skipping the add-on orch: /cross-review is always included now; remove orch from $ADDONS_CONFIG if it is listed there" >&2
+    [ -n "$ORCH_NOTED" ] || echo "sbx-up: skipping the add-on orch: /cross-review is always included now; remove orch from $ADDONS_CONFIG if it is listed there" >&2
+    ORCH_NOTED=1
     continue
   fi
   if [ ! -f "$REPO/addons/$a/$a.yaml" ]; then

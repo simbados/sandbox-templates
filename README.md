@@ -143,9 +143,10 @@ Claude Code, Codex and agy all get them. Rebuild shell-base too: agy's hooks fil
 
 `/cross-review` has another agent review the work before a push. It is part of `personal/`.
 
-- **By default one reviewer:** Codex if it has used less than 70% of its 5-hour and weekly limits,
-  else a fresh Claude. The numbers are from Codex's last run in the same sandbox, so use elsewhere
-  isn't counted. If Codex then hits its limit, Claude takes over.
+- **By default one reviewer:** of the other agents, the one with the most usage left. If all of them
+  have less than 30% left, whichever agent has the most, a fresh Claude included. If the reviewer
+  fails, the next one takes over. Codex only reports its usage after a request, so
+  the check sends it a tiny one.
 - **Or name them:** "review with agy and codex" runs exactly those.
 - **Reviewers run in normal mode** in their own worktree, so they can run tests. Afterwards the
   main agent checks that its files, branch and remote branch are unchanged. That finds mistakes in

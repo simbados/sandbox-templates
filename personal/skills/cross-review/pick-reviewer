@@ -1,0 +1,110 @@
+#!/usr/bin/python3
+"""Which agent should review? pick-reviewer SELF, SELF being the agent you are.
+
+Prints the usage each installed agent has left (in its fullest limit), then the order to try them:
+other agents with enough left, most first; then those with unknown usage; then the rest, SELF
+included. So another model reviews unless all of them run low.
+
+    $ pick-reviewer claude
+    agy: 72% left
+    claude: 89% left
+    codex: 17% left
+    order: agy claude codex
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ENOUGH = 30  # percent left
+
+
+def run(*command):
+    """Standard output of a command, run outside the project."""
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=30, check=True, cwd=tempfile.gettempdir(), env={**os.environ, "BRAIN_SKIP_HOOKS": "1"})
+    return done.stdout
+
+
+# One function per agent: percent left in each limit, [] if it doesn't say. An error means it
+# can't review now (for example not signed in).
+
+def claude():
+    # "Current session: 5% used ..." and "Current week (all models): 11% used ..."
+    run("claude", "auth", "status")  # fails when signed out, /usage doesn't
+    text = run("claude", "-p", "/usage", "--no-session-persistence")
+    return [100 - float(p) for p in re.findall(r"^Current (?:session|week \(all models\)): ([\d.]+)% used", text, re.M)]
+
+
+def agy():
+    # Its default models are Gemini; the other models have their own limits.
+    groups = json.loads(run("agy", "usage", "--json"))["command"]["data"]["groups"]
+    return [100 * b["remaining_fraction"] for g in groups if g["name"] == "Gemini Models" for b in g["buckets"]]
+
+
+def codex():
+    # No command for it with the sandbox's login (/status and the app server have no numbers), but
+    # every request saves them in its session file: send a tiny one. Some sessions only hold empty
+    # numbers, so look further back then.
+    run("codex", "exec", "--skip-git-repo-check", "-c", "model_reasoning_effort=low", "Reply with ok. Use no tools.")
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    for file in sorted(home.glob("sessions/**/*.jsonl"), key=lambda f: f.stat().st_mtime, reverse=True):
+        left = []
+        for line in file.read_text(errors="replace").splitlines():
+            if '"rate_limits"' not in line:
+                continue
+            try:
+                limits = json.loads(line)["payload"]["rate_limits"]
+                windows = [limits[k] for k in ("primary", "secondary") if limits.get(k)]
+                # A limit that has reset since is unused again.
+                left = [100 if w["resets_at"] <= time.time() else 100 - w["used_percent"] for w in windows] or left
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if left:
+            return left
+    return []
+
+
+AGENTS = {"agy": agy, "claude": claude, "codex": codex}
+
+
+def usage(name):
+    """(percent left or None, text to show); no percent and text "can't run" if it failed."""
+    try:
+        left = AGENTS[name]()
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None, "can't run (not signed in or no usage left?)"
+    return (min(left), f"{min(left):.0f}% left") if left else (None, "usage unknown")
+
+
+def order(left, me):
+    """order({"agy": 72, "claude": 89, "codex": 17}, "claude")  =>  ["agy", "claude", "codex"]"""
+    def rank(name):
+        percent = left[name]
+        if name != me and percent is None:
+            return (1, 0, False)
+        known = -1 if percent is None else percent
+        return (0 if name != me and known >= ENOUGH else 2, -known, name == me)  # a tie: not SELF
+    return sorted(left, key=rank)
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in AGENTS:
+        sys.exit(f"usage: pick-reviewer {'|'.join(AGENTS)}   (the agent you are)")
+    installed = [name for name in AGENTS if shutil.which(name)]
+    with ThreadPoolExecutor() as pool:
+        found = dict(zip(installed, pool.map(usage, installed)))
+    for name, (_, text) in found.items():
+        print(f"{name}: {text}")
+    able = {name: percent for name, (percent, text) in found.items() if "can't" not in text}
+    print("order:", " ".join(order(able, sys.argv[1])) or "none")
+
+
+if __name__ == "__main__":
+    main()
