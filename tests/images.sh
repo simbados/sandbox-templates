@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Builds every kit from its descriptor, as sbx does, stacks the mixins on shell-base and checks the
+# result as the agent user. Needs Docker and network. Run from the repository root:
+#   bash tests/images.sh             => builds sbt-*:latest images for this machine's architecture
+#   bash tests/images.sh --no-cache  => arguments go to `docker build`
+set -euo pipefail
+
+build() { # NAME DIR [docker build arguments]
+  local name=$1 dir=$2
+  shift 2
+  echo "== build $name"
+  docker build --progress=plain "$@" -t "sbt-$name" -f "$dir/$(basename "$dir").yaml" "$dir"
+}
+# The quick mixins first: a broken descriptor fails before the slow base build.
+build personal personal "$@"
+build brain addons/brain "$@"
+build project project-template/.sbx-kits/project "$@"
+build shell-base shell-base "$@"
+
+echo "== stack the mixins on shell-base"
+docker build -q -t sbt-stack - <<'EOF'
+FROM sbt-shell-base
+COPY --from=sbt-personal / /
+COPY --from=sbt-brain / /
+EOF
+
+echo "== check"
+want() { sed -nE "s/^$1 = \"([^\"]+)\".*/\1/p" shell-base/mise.toml; }
+# -i: the script comes from stdin. No network: nothing may be fetched at this point.
+docker run --rm -i --network none -e NODE="$(want node)" -e HELIX="$(want helix)" sbt-stack -l <<'EOF'
+set -eEuo pipefail
+trap 'echo "FAILED: $BASH_COMMAND" >&2' ERR
+cd /
+test "$(id -un)" = agent
+test -n "$NODE" && test "$(node --version)" = "v$NODE"
+test -n "$HELIX" && [[ "$(hx --version)" == "helix $HELIX "* ]]
+for tool in mise uv npm fish jq git gh vim pager python3 gpg docker; do command -v "$tool" >/dev/null; done
+fish -c true
+
+# Package hardening reaches the tools.
+test "$(npm config get ignore-scripts)" = true
+test "$(npm config get min-release-age)" = 7
+if grep -RnE '^[^#]*http://' /etc/apt/sources.list.d; then false; fi
+
+# Mixins must not hide the base's folders or take over the home directory.
+jq -e '.permissions.deny | length > 0' /etc/claude-code/managed-settings.json >/dev/null
+jq -e .hooks /etc/claude-code/managed-settings.d/brain.json >/dev/null
+test -r /etc/codex/config.toml
+jq -e . /etc/codex/hooks.json >/dev/null
+test -z "$(find /home/agent -maxdepth 2 ! -user agent -print -quit)"
+
+# agy finds the skills and hooks through shell-base's links.
+for skill in scan-dependencies cross-review brain; do test -r ~/.gemini/config/skills/$skill/SKILL.md; done
+jq -e 'length > 0' ~/.gemini/config/hooks.json >/dev/null
+brain --help >/dev/null
+
+# The personal install hook works on the real base.
+install-personal
+for file in ~/.claude/AGENTS.md ~/.codex/AGENTS.md; do
+  grep -q scan-dependencies "$file"
+  tail -n 1 "$file" | cmp - <(tail -n 1 /usr/share/personal/AGENTS.md)
+done
+echo "image checks passed ($(uname -m))"
+EOF
