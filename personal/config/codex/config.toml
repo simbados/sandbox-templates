@@ -1,0 +1,5 @@
+# Codex's system config: ~/.codex/config.toml (from codex-mixin and Codex itself) overrides it.
+# Inline output without spinners, so Rex keeps the scrollback and shows no duplicate lines.
+[tui]
+alternate_screen = "never"
+animations = false
