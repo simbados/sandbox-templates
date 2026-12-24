@@ -2,6 +2,6 @@
 # launch: what `sbx-up claude` runs in the sandbox (bash -lc '<launch>').
 # resume: the same, continuing the last conversation (sbx-up -C, which rebuild-open and reopen
 #   use); falls back to a new one when there is none.
-sbx/claude-mixin:2.1.355@sha256:a8de68e3e8cf21b3d8f04b8d913630f5b0230f4e2c43cf22c28bbcf145e734cd
+sbx/claude-mixin:2.1.357@sha256:d611701315bf652903d1c57129b40a0cb0b527e56055cd4843f49458cb076e92
 launch: claude --permission-mode auto
 resume: claude --continue --permission-mode auto || claude --permission-mode auto
