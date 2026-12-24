@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Run from the repository root with bash tests/scripts.sh.
-set -euo pipefail
+set -eEuo pipefail
+trap 'rc=$?; echo "FAILED at ${BASH_SOURCE[0]:-$0}:${LINENO} (exit $rc): $BASH_COMMAND" >&2' ERR
+fail() { echo "FAILED at ${BASH_SOURCE[0]:-$0}:${BASH_LINENO[0]}: ${1:-assertion failed}" >&2; exit 1; }
 
 for script in lib/sandbox.sh personal/config/{install-personal,compact-guidance,guidance-login.sh} bin/* scripts/*.sh .github/scripts/*.sh personal/config/git/gh-push-verified tests/*.sh; do
   bash -n "$script"
@@ -43,7 +45,7 @@ export PATH="$tmp/bin:$PATH"
   cat "$tmp/prefix" "$tmp/body" > "$HOME/.claude/CLAUDE.md"
   rm "$HOME/.codex/sbx-guidance.md"
   mkdir "$HOME/.codex/sbx-guidance.md"
-  if bash "$helper" 2>/dev/null; then exit 1; fi
+  if bash "$helper" 2>/dev/null; then fail; fi
   cmp <(cat "$tmp/prefix" "$tmp/body") "$HOME/.codex/AGENTS.md"
   cmp "$tmp/body" "$HOME/.claude/CLAUDE.md"
   rmdir "$HOME/.codex/sbx-guidance.md"
@@ -52,7 +54,7 @@ export PATH="$tmp/bin:$PATH"
   (
     exec 8< "$HOME/.codex"
     flock 8
-    if bash "$helper"; then exit 1; fi
+    if bash "$helper"; then fail; fi
     cmp <(cat "$tmp/prefix" "$tmp/body") "$HOME/.codex/AGENTS.md"
   )
 
@@ -66,7 +68,7 @@ if [[ $3 == */sbx-guidance.md ]]; then
 fi
 STUB
   chmod +x "$tmp/late/mv"
-  if PATH="$tmp/late:$PATH" bash "$helper"; then exit 1; fi
+  if PATH="$tmp/late:$PATH" bash "$helper"; then fail; fi
   cmp <(cat "$tmp/prefix" "$tmp/body"; echo 'Late kit') "$HOME/.codex/AGENTS.md"
   bash "$helper"
   cmp <(cat "$tmp/body"; echo 'Late kit') "$HOME/.codex/AGENTS.md"
@@ -150,7 +152,7 @@ chmod +x "$tmp/bin/"*
   echo previous > "$dest/sbx-up"
   ln -s "$PWD/bin/sbx-work" "$dest/sbx-work"
   ln -s "$PWD/bin/sbx-gh-token" "$dest/sbx-gh-token"
-  if install_host 2>"$tmp/error"; then exit 1; fi
+  if install_host 2>"$tmp/error"; then fail; fi
   grep -q -- '--replace' "$tmp/error"
   grep -qx previous "$dest/sbx-up"
   test ! -e "$current"
@@ -172,7 +174,7 @@ chmod +x "$tmp/bin/"*
   "$dest/sbx-work" -y shell "$tmp/project"
   grep -Fq -- "work--project-shell $old/shell-base" "$HOME/calls"
   for dir in "$HOME" "$dest" "$current" "$old/agents"; do
-    if "$dest/sbx-up" -y shell "$dir" 2>"$tmp/error"; then exit 1; fi
+    if "$dest/sbx-up" -y shell "$dir" 2>"$tmp/error"; then fail; fi
     grep -q 'overlapping' "$tmp/error"
   done
 
@@ -193,7 +195,7 @@ chmod +x "$tmp/bin/"*
   ln -s "$tmp/source" personal/outside
   git add personal/outside
   git commit -qm unsafe
-  if install_host 2>"$tmp/error"; then exit 1; fi
+  if install_host 2>"$tmp/error"; then fail; fi
   grep -q 'unsafe entry' "$tmp/error"
   test "$(readlink "$current")" = "$prior"
   "$dest/sbx-up" -n shell "$tmp/project" >/dev/null
@@ -206,7 +208,7 @@ chmod +x "$tmp/bin/"*
   test ! -e "$out/personal"
   test ! -e "$out/addons"
   test ! -e "$out/.git"
-  if grep -rE 'simbados|gh-push-verified|compact-guidance|cross-review|\.brain/' "$out"; then exit 1; fi
+  if grep -rE 'simbados|gh-push-verified|compact-guidance|cross-review|\.brain/' "$out"; then fail; fi
   # The work export includes exactly the bundled scanner and shared rules.
   base="$out/shell-base"
   cmp shell-base/config/AGENTS.md "$base/config/AGENTS.md"
@@ -244,7 +246,7 @@ chmod +x "$tmp/bin/"*
   mkdir -p "$tmp/parent/home"
   ln -s "$tmp/parent/home" "$tmp/alias"
   for dir in "$tmp/parent" "$tmp/alias" "$tmp/parent/home"; do
-    if HOME="$tmp/alias" "$work" -n shell "$dir" 2>"$tmp/error"; then exit 1; fi
+    if HOME="$tmp/alias" "$work" -n shell "$dir" 2>"$tmp/error"; then fail; fi
     grep -q 'Refusing workspace' "$tmp/error"
   done
   export SBX_TEMPLATES_DIR=$root
@@ -252,7 +254,7 @@ chmod +x "$tmp/bin/"*
   grep -q "^create --skills=off --name work--work-app-all --kit sbx/antigravity-mixin:.* --kit sbx/claude-mixin:.* --kit sbx/codex-mixin:.* $out/shell-base $project$" "$tmp/calls"
   grep -qx 'run --name work--work-app-all -- -l' "$tmp/calls"
   test "$(wc -l < "$tmp/calls")" -eq 2
-  if grep -E 'personal|addons|sbx-kits|exec|port ' "$tmp/calls"; then exit 1; fi
+  if grep -E 'personal|addons|sbx-kits|exec|port ' "$tmp/calls"; then fail; fi
   "$work" -y -p shell "$project"
   grep -q "^create --skills=off --name work--kits--work-app-shell --kit $project/.sbx-kits/custom " "$tmp/calls"
   : > "$tmp/calls"
@@ -260,14 +262,14 @@ chmod +x "$tmp/bin/"*
   test "$(cat "$tmp/calls")" = 'run --name work--work-app-all -- -l'
   EXISTING="work--work-app-all=$project" "$work" -y -r all "$project"
   grep -qx 'rm -f work--work-app-all' "$tmp/calls"
-  if grep -E 'exec|port |addons|personal' "$tmp/calls"; then exit 1; fi
+  if grep -E 'exec|port |addons|personal' "$tmp/calls"; then fail; fi
   : > "$tmp/calls"
-  if EXISTING="work--work-app-all=$tmp" "$work" -y -r all "$project" 2>/dev/null; then exit 1; fi
-  if "$work" -y all +brain 2>/dev/null; then exit 1; fi
+  if EXISTING="work--work-app-all=$tmp" "$work" -y -r all "$project" 2>/dev/null; then fail; fi
+  if "$work" -y all +brain 2>/dev/null; then fail; fi
   "$work" -n codex "$project" | grep -q 'sbx run --name work--work-app-codex -- -lc codex'
   test ! -s "$tmp/calls"
   echo 'sbx/other-mixin:1@sha256:abc' > "$out/agents/codex.ref"
-  if "$work" -y all "$project" 2>/dev/null; then exit 1; fi
+  if "$work" -y all "$project" 2>/dev/null; then fail; fi
   test ! -s "$tmp/calls"
   rm "$XDG_CONFIG_HOME/sbx-up/addons"
 )
@@ -318,15 +320,60 @@ for out in '[1]' '{}' 'not json'; do
   LS_JSON=$out refuse shell "$tmp/fresh"
   grep -q 'cannot read sbx ls' "$tmp/error"
 done
+# Runs a command inside a PTY, sends the reply once `[y/N]` appears, and drains all output before
+# exiting. Unlike `pty.spawn`, avoids dropping buffered output on EIO or racing ahead of the prompt.
+#   run_in_pty $'n\n' bin/sbx-up shell "$dir"  =>  prints the prompt, exits with sbx-up's status
+run_in_pty() {
+  local reply="$1"; shift
+  python3 - "$reply" "$@" <<'PY'
+import os, pty, select, signal, sys
+
+reply = sys.argv[1].encode()
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+
+sent = False
+seen = bytearray()
+timed_out = False
+try:
+    while True:
+        r, _, _ = select.select([fd], [], [], 30)
+        if not r:
+            timed_out = True
+            os.kill(pid, signal.SIGKILL)
+            break
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+        if not sent:
+            seen.extend(chunk)
+            if b"[y/N]" in seen:
+                os.write(fd, reply)
+                sent = True
+finally:
+    os.close(fd)
+    _, status = os.waitpid(pid, 0)
+if timed_out:
+    sys.stderr.write("run_in_pty: timed out waiting for PTY output\n")
+    sys.exit(124)
+sys.exit(os.waitstatus_to_exitcode(status))
+PY
+}
+
 # A sandbox that appears while the prompt waits must stop sbx-up (the prompt reads /dev/tty).
 rm -f "$tmp/ls-count"
 : > "$tmp/calls"
 fresh=$(cd -P "$tmp/fresh" && pwd)
-if printf 'y\n' | LS_LATER='[{"name":"fresh-shell","workspaces":["/elsewhere"]}]' \
-   python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' bin/sbx-up shell "$fresh" \
-   > "$tmp/error" 2>&1; then
-  echo "Expected rejection after the prompt" >&2; exit 1
-fi
+rc=0
+LS_LATER='[{"name":"fresh-shell","workspaces":["/elsewhere"]}]' \
+  run_in_pty $'y\n' bin/sbx-up shell "$fresh" > "$tmp/error" 2>&1 || rc=$?
+test "$rc" -eq 1
 grep -q 'fresh-shell mounts /elsewhere' "$tmp/error"  # only the second ls reports it
 test ! -s "$tmp/calls"
 # Agent lists: only the listed mixins, a name from the sorted list, bash or the agent given.
@@ -411,7 +458,7 @@ done
 : > "$tmp/calls"
 "$tmp/p/outer/tpl/bin/sbx-up" -y -m "$tmp/p/outer" shell "$tmp/p/hub"
 grep -q " $p/hub $p/outer:ro -- -l$" "$tmp/calls"
-if "$tmp/p/outer/tpl/bin/sbx-up" -y -m "$tmp/p/outer:rw" shell "$tmp/p/hub" 2>"$tmp/error"; then exit 1; fi
+if "$tmp/p/outer/tpl/bin/sbx-up" -y -m "$tmp/p/outer:rw" shell "$tmp/p/hub" 2>"$tmp/error"; then fail; fi
 grep -q 'contains sandbox-templates' "$tmp/error"
 printf '%s\n' "$p/notes:ro" "$p/lib" > "$XDG_STATE_HOME/sbx-up/mounts/hub-shell"
 # Reuse: sbx must list exactly the project and the recorded mounts; other -m only warns.
@@ -438,8 +485,8 @@ rm -rf "$tmp/p/lib/backup.git"
 # inside compares folders, not strings: another spelling of the same folder still counts.
 source lib/sandbox.sh
 inside "$tmp/p/hub/sub" "$tmp/p/./hub"
-! inside "$tmp/p/notes" "$tmp/p/hub"
-! inside relative/path "$tmp/p"
+if inside "$tmp/p/notes" "$tmp/p/hub"; then fail "notes not inside hub"; fi
+if inside relative/path "$tmp/p"; then fail "relative path not inside"; fi
 contains "$tmp/p" "$tmp/p/hub/sub"
 # A folder named head next to a mount is no repo; a HEAD file in an unreadable parent still is.
 mkdir -p "$tmp/p/head" "$tmp/p/open/inner"
@@ -490,7 +537,7 @@ test "$(port_specs <<<'["127.0.0.1:8080->3000/tcp4","[::1]:5173->5173/tcp6"]')" 
 # One line per entry; "-" for one that can't be published again as it was.
 test "$(port_specs <<<'[{"host_port":"8080; rm -rf /","sandbox_port":1}]')" = -
 test -z "$(port_specs <<<'[]')"
-! port_specs <<<'{"weird":true}' >/dev/null && ! port_specs <<<'"x"' >/dev/null
+if port_specs <<<'{"weird":true}' >/dev/null || port_specs <<<'"x"' >/dev/null; then fail "accepted invalid port_specs"; fi
 # sbx's real output (sbx port ls --json), and inactive ports whose host port sbx picks.
 test "$(port_specs <<<'[{"host_ip": "127.0.0.1", "host_port": 8000, "sandbox_port": 8000, "protocol": "tcp4"}]')" = 127.0.0.1:8000:8000/tcp4
 test "$(port_specs <<<'[{"host_ip":null,"host_port":null,"sandbox_port":5173,"protocol":"tcp4"},{"host_ip":"","host_port":0,"sandbox_port":9000,"protocol":"udp"}]')" = $'5173/tcp4\n9000/udp'
@@ -560,7 +607,7 @@ STUB
 chmod +x "$tmp/bin/od"
 : > "$tmp/calls"
 if LS_JSON="$(jq -nc --arg w "$keep" '[{name:"keep-claude",workspaces:[$w]},{name:"try--aaaaaaaa-keep-claude",workspaces:["/other"]}]')" \
-  FAIL_CREATE='try--.*' bin/sbx-up -y -r claude "$keep" 2>/dev/null; then exit 1; fi
+  FAIL_CREATE='try--.*' bin/sbx-up -y -r claude "$keep" 2>/dev/null; then fail; fi
 grep -q '^rm -f try--bbbbbbbb-keep-claude$' "$tmp/calls"
 if grep -q aaaaaaaa "$tmp/calls"; then echo "touched a sandbox it did not create" >&2; exit 1; fi
 rm "$tmp/bin/od"
@@ -577,7 +624,7 @@ test "$(grep -c '^create --name try--' "$tmp/calls")" -eq 1
 # If the real build still fails, a sandbox sbx still lists is named, not removed, and the next
 # start restores.
 : > "$tmp/calls"
-if FAIL_CREATE=keep-claude HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then exit 1; fi
+if FAIL_CREATE=keep-claude HISTORY=aGk= bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then fail; fi
 grep -q 'could not be created' "$tmp/error2"
 grep -q 'Remove it first: sbx rm -f keep-claude' "$tmp/error2"
 test "$(grep -c '^rm -f keep-claude' "$tmp/calls")" -eq 1  # the old one, before the build
@@ -768,22 +815,32 @@ STUB
   test "$(grep -c '^sbx create ' "$tmp/plan")" -eq 6
   test "$(grep -c '^sbx create --name try--' "$tmp/plan")" -eq 3
   # Every test comes before the first tab is stopped.
-  if sed '1,/^kill /d' "$tmp/plan" | grep -q 'try--'; then exit 1; fi
+  if sed '1,/^kill /d' "$tmp/plan" | grep -q 'try--'; then fail; fi
   test "$(grep -c '^sbx rm -f rehab-app-all ' "$tmp/plan")" -eq 1
   grep '^rex send ' "$tmp/plan" | tr -d '\\' > "$tmp/tabs"
   test "$(wc -l < "$tmp/tabs")" -eq 5
   grep -q 'block:2 .*sbx exec -it cooking-claude bash -l' "$tmp/tabs"
   grep -q 'block:4 .*sbx exec -it rehab-app-all codex resume' "$tmp/tabs"
-  if grep -Eq 'work--|make --name|methods: info' "$tmp/plan" "$tmp/notices"; then exit 1; fi
+  if grep -Eq 'work--|make --name|methods: info' "$tmp/plan" "$tmp/notices"; then fail; fi
   grep -q '^kill -HUP 900001' "$tmp/plan"
   # A tab's sbx ignores SIGTERM (it passes it on inside) but ends on SIGHUP, as on closing the tab.
+  # Python resets SIGHUP to SIG_DFL (non-interactive runners may inherit SIG_IGN) and signals
+  # readiness once both handlers are installed, avoiding a startup race before kill -TERM.
   source <(sed -n '/^wait_exit() {/,/^}/p' bin/sbx-up)
-  (trap "" TERM; exec sleep 30) & pid=$!
-  sleep 0.5  # let it ignore SIGTERM first
-  kill -TERM "$pid"; sleep 0.5; kill -0 "$pid"
+  rm -f "$tmp/sig-ready"
+  python3 -c 'import signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+open(sys.argv[1], "w").close()
+time.sleep(30)' "$tmp/sig-ready" & pid=$!
+  trap 'kill -KILL "$pid" 2>/dev/null || true' EXIT
+  for _ in $(seq 1 50); do [ -e "$tmp/sig-ready" ] && break; sleep 0.1; done
+  test -e "$tmp/sig-ready"
+  kill -TERM "$pid"; sleep 0.2; kill -0 "$pid"
   kill -HUP "$pid"; wait_exit 20 "$pid"
-  ! wait_exit 1 $$ "$pid"  # this shell is still running
+  if wait_exit 1 $$ "$pid"; then fail "wait_exit missed a running process"; fi  # this shell is still running
   wait "$pid" 2>/dev/null || true
+  trap - EXIT
   # Exercise the post-reopen check too. Only the test shell sees the fake kill.
   bash -c 'kill() { [ "$1" != -0 ]; }; source bin/sbx-up -y reopen' 2>"$tmp/notices"
   test "$(grep -c '^send ' "$tmp/sent")" -eq 5
@@ -791,10 +848,10 @@ STUB
   # One new build fails: its sandbox and tabs stay, the others are rebuilt. The fake kill logs.
   open() { : > "$tmp/calls"; : > "$tmp/sent"; : > "$tmp/killed"
     bash -c 'kill() { echo "$*" >> "$HOME/killed"; [ "$1" != -0 ]; }; source bin/sbx-up -y "$@" rebuild-open' _ "$@" 2>"$tmp/notices"; }
-  if FAIL_CREATE='try--[0-9a-f]*-cooking-claude' open; then exit 1; fi
+  if FAIL_CREATE='try--[0-9a-f]*-cooking-claude' open; then fail; fi
   grep -q 'left as they are: cooking-claude' "$tmp/notices"
-  if grep -qE '^(rm -f|create --name) cooking-claude' "$tmp/calls"; then exit 1; fi
-  if grep -q 900002 "$tmp/killed" || grep -q cooking "$tmp/sent"; then exit 1; fi
+  if grep -qE '^(rm -f|create --name) cooking-claude' "$tmp/calls"; then fail; fi
+  if grep -q 900002 "$tmp/killed" || grep -q cooking "$tmp/sent"; then fail; fi
   grep -q '^-HUP 900001$' "$tmp/killed"
   grep -q '^create --name rehab-app-all ' "$tmp/calls"
   test "$(grep -c '^send ' "$tmp/sent")" -eq 4
@@ -803,36 +860,39 @@ STUB
   test "$(grep -c '^create --name try--' "$tmp/calls")" -eq 3
   test ! -s "$tmp/killed" && test ! -s "$tmp/sent"
   if grep -vE '^(create --name|rm -f) try--' "$tmp/calls"; then echo "sr -t did more than test" >&2; exit 1; fi
-  if FAIL_CREATE='try--[0-9a-f]*-cooking-claude' open -t; then exit 1; fi
+  if FAIL_CREATE='try--[0-9a-f]*-cooking-claude' open -t; then fail; fi
   open -T
-  if grep -q 'try--' "$tmp/calls"; then exit 1; fi
+  if grep -q 'try--' "$tmp/calls"; then fail; fi
   test "$(grep -c '^create --name ' "$tmp/calls")" -eq 3
   # All fail: nothing is stopped or removed.
-  if FAIL_CREATE='try--[^ ]*' open; then exit 1; fi
+  if FAIL_CREATE='try--[^ ]*' open; then fail; fi
   test ! -s "$tmp/killed" && test ! -s "$tmp/sent"
-  if grep -E '^rm ' "$tmp/calls" | grep -qv ' try--'; then exit 1; fi
+  if grep -E '^rm ' "$tmp/calls" | grep -qv ' try--'; then fail; fi
   # Failing only after the test: the tab gets no command, the user gets the one to retry.
-  if FAIL_CREATE=cooking-claude open; then exit 1; fi
+  if FAIL_CREATE=cooking-claude open; then fail; fi
   grep -q 'try again there: .* -y -C claude .*/cooking$' "$tmp/notices"
   test "$(grep -c '^send ' "$tmp/sent")" -eq 4
   for cmd in '-it rehab-app-all make' '-i rehab-app-all make' '-it -u root rehab-app-all make'; do
-    if OTHER_TAB="sbx exec $cmd" bin/sbx-up -n rebuild-open > "$tmp/plan" 2>"$tmp/notices"; then exit 1; fi
+    if OTHER_TAB="sbx exec $cmd" bin/sbx-up -n rebuild-open > "$tmp/plan" 2>"$tmp/notices"; then fail; fi
     grep -q 'nothing stopped' "$tmp/notices"
-    if grep -q '^kill ' "$tmp/plan"; then exit 1; fi
+    if grep -q '^kill ' "$tmp/plan"; then fail; fi
   done
   OTHER_TAB='sbx exec -it sealed-claude-test bash -l' bin/sbx-up -n reopen > "$tmp/plan" 2>"$tmp/notices"
   grep -q 'exec in sealed sandbox sealed-claude-test' "$tmp/notices"
   LS_JSON='[{"name":"cooking-claude","workspaces":["/missing"]}]' bin/sbx-up -n reopen > "$tmp/plan" 2>"$tmp/notices"
-  if grep -q '^kill ' "$tmp/plan"; then exit 1; fi
+  if grep -q '^kill ' "$tmp/plan"; then fail; fi
 )
 # The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
-printf 'n\n' | python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
-  bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" > "$tmp/prompt" 2>&1 || true
+rc=0
+run_in_pty $'n\n' bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" \
+  > "$tmp/prompt" 2>&1 || rc=$?
+test "$rc" -eq 1
+grep -q 'not started' "$tmp/prompt"
 grep -q 'notes (ro)' "$tmp/prompt"
 grep -q 'lib (rw)' "$tmp/prompt"
 
 echo '  - uses: docker://registry.example.invalid/tool:latest' > "$tmp/.github/workflows/test.yml"
-if bash .github/scripts/verify-action-shas.sh "$tmp" > "$tmp/result" 2>&1; then exit 1; fi
+if bash .github/scripts/verify-action-shas.sh "$tmp" > "$tmp/result" 2>&1; then fail; fi
 grep -q 'unsupported container action' "$tmp/result"
 
 # Images used without FROM are pins too. Earlier stages and comments are not.
@@ -905,7 +965,7 @@ for bad in SHA_X64='x/;e touch pwned;#' SHA_ARM64= LOCK= LOCK='%%'; do
   if apply_pins "$bad"; then echo "applied $bad" >&2; exit 1; fi
 done
 sed 's#https://github.com/[^/]*/#https://github.com/evil/#' "$tmp/lock" > "$tmp/evil-lock"
-! cmp -s "$tmp/lock" "$tmp/evil-lock"
+if cmp -s "$tmp/lock" "$tmp/evil-lock"; then fail "evil-lock matched lock"; fi
 if apply_pins LOCK="$(base64 < "$tmp/evil-lock" | tr -d '\n')"; then echo "accepted another download source" >&2; exit 1; fi
 echo safe > "$tmp/target"
 fresh_pr; ln -sf "$tmp/target" "$tmp/pr/shell-base/mise.lock"
@@ -942,13 +1002,13 @@ case "$2" in
 esac
 STUB
 chmod +x bin/gh
-if bash trusted/scripts/commit_via_api.sh; then exit 1; fi
+if bash trusted/scripts/commit_via_api.sh; then fail; fi
 test ! -e api
 echo 'exit 0' > trusted/.github/scripts/verify-image-signatures.sh
-if bash trusted/scripts/commit_via_api.sh; then exit 1; fi
+if bash trusted/scripts/commit_via_api.sh; then fail; fi
 grep -q "$EXPECTED_SHA" commit
 grep -q 'force=false' api
-if grep -q statuses api; then exit 1; fi
+if grep -q statuses api; then fail; fi
 test ! -e pr-script-ran
 
 # Exercise the real path lookup from below the checkout. Never contact GitHub.
@@ -978,7 +1038,7 @@ cd sub
 GIT_ALLOW_PROTOCOL=file bash "$root/personal/config/git/gh-push-verified" --base HEAD~1 -m test > "$tmp/output" 2>&1
 jq -e '.tree[0].mode == "100755" and .tree[0].path == "sub/tool"' "$tmp/tree" >/dev/null
 grep -q 'did not sync' "$tmp/output"
-if grep -q 'git reset' "$tmp/output"; then exit 1; fi
+if grep -q 'git reset' "$tmp/output"; then fail; fi
 
 # A dummy bearer value must arrive only on stdin.
 curl() {
