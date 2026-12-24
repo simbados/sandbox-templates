@@ -28,13 +28,14 @@ Commit your work first, reviewers only see commits. If uncommitted changes aren'
 ```bash
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 head=$(git rev-parse HEAD); branch=$(git branch --show-current); out=$(mktemp -d)
+dir=$main/.worktrees/review-${out##*.}-AGENT         # one per reviewer
+git worktree add --detach "$dir" "$head" || exit 1
 git status --porcelain >"$out/status"; git ls-remote origin "refs/heads/$branch" >"$out/remote"
-dir=$main/.worktrees/review-${head:0:8}-AGENT        # one per reviewer
-git worktree add --detach "$dir" "$head"
 echo "head=$head branch=$branch out=$out dir=$dir"   # note these: variables may not persist
 ```
 
-The prompt, with nothing about how you got there or what you think of the code:
+Write the prompt to `$out/prompt.md` with your file tool or a quoted heredoc (`<<'EOF'`): in double
+quotes bash would run its backticks. Add nothing about how you got there or what you think of the code:
 
 > Review the changes `git diff BASE...HEAD` in DIR. Goal: GOAL. Read the code around them. DIR is
 > already your own worktree: work in it, don't create worktrees or branches. Run tests and try
@@ -45,14 +46,15 @@ The prompt, with nothing about how you got there or what you think of the code:
 
 ## 3. Run
 
-Start each in the background and wait for it, up to 20 minutes.
+Start each in the background and wait for it, up to 20 minutes. Keep `BRAIN_SKIP_HOOKS=1`: without it
+brain's stop hook asks the reviewer about tasks, and that answer replaces the findings.
 
 - **Claude, and you are Claude:** a fresh general-purpose subagent (not a fork) with the prompt.
-- **Claude otherwise:** `cd "$dir" && claude -p "$prompt" --permission-mode auto </dev/null >"$out/claude.md"`
-- **Codex:** `codex exec -C "$dir" -o "$out/codex.md" "$prompt" </dev/null >"$out/codex.log" 2>&1`
-- **agy:** `cd "$dir" && agy -p "$prompt" --mode auto --print-timeout 20m </dev/null >"$out/agy.md"`
+- **Claude otherwise:** `cd "$dir" && BRAIN_SKIP_HOOKS=1 claude -p "$(cat "$out/prompt.md")" --permission-mode auto </dev/null >"$out/claude.md"`
+- **Codex:** `BRAIN_SKIP_HOOKS=1 codex exec -C "$dir" -o "$out/codex.md" "$(cat "$out/prompt.md")" </dev/null >"$out/codex.log" 2>&1`
+- **agy:** `cd "$dir" && BRAIN_SKIP_HOOKS=1 agy -p "$(cat "$out/prompt.md")" --mode auto --print-timeout 20m </dev/null >"$out/agy.md"`
 
-An error, a timeout or an empty answer is a failed review, never an approval.
+An error, a timeout, or an answer without findings or "no findings" is a failed review, never an approval.
 
 ## 4. Check, then clean up
 

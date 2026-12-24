@@ -426,6 +426,13 @@ fi
 )
 
 
+# Every reviewer command turns brain's hooks off: the stop hook's question would replace the findings.
+for agent in 'claude -p' 'codex exec' 'agy -p'; do
+  grep -q "BRAIN_SKIP_HOOKS=1 $agent" personal/skills/cross-review/SKILL.md
+  if grep "$agent" personal/skills/cross-review/SKILL.md | grep -v "BRAIN_SKIP_HOOKS=1 $agent"; then fail; fi
+done
+grep -q BRAIN_SKIP_HOOKS addons/brain/brain
+
 # codex-room: Codex reviews only with less than 70% used in every window that hasn't reset.
 (
   export CODEX_HOME="$tmp/codex-home"
