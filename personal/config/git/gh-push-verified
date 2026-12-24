@@ -8,10 +8,14 @@
 #   gh-push-verified [--base <ref>] [--branch <name>] [-m <message>] [-f|--force]
 #
 # Behavior:
+#   - Each incremental push squashes all unpushed commits into one GitHub-signed commit.
+#   - To allow direct pushes to the default branch, main or master in this clone, run
+#       git config --local verifiedpush.allowDefaultBranch true
+#     Force pushes to these branches are always refused.
 #   - New branch or -f/--force: squashes merge-base(<base>, HEAD)..HEAD into one GitHub-signed commit.
 #   - Existing remote branch (without -f): requires origin/<branch> to be an ancestor of HEAD,
 #     then creates an incremental GitHub-signed commit on top of origin/<branch>.
-#   - To pick up newer changes from <base>, rebase onto <base> and push with -f (avoid merging <base>
+#   - On feature branches, to pick up newer changes from <base>, rebase onto <base> and push with -f (avoid merging <base>
 #     into the branch in incremental mode, which would fold <base>'s diff into the PR commit).
 #
 # Examples:
@@ -107,9 +111,17 @@ DEF_BRANCH="$(default_branch "$REPO")"
 [ -n "$BRANCH" ] || BRANCH="$(git symbolic-ref --short HEAD 2>/dev/null || true)"
 [ -n "$BRANCH" ] || { echo "gh-push-verified: detached HEAD; pass --branch <name>" >&2; exit 1; }
 
+FORCE_HINT=", or pass -f to replace it with a squashed commit"
 if [ "$BRANCH" = "$DEF_BRANCH" ] || [ "$BRANCH" = main ] || [ "$BRANCH" = master ]; then
-  echo "gh-push-verified: refusing to push directly to default branch '$BRANCH'; use a feature branch" >&2
-  exit 1
+  FORCE_HINT=""
+  if [ "$(git config --local --type=bool verifiedpush.allowDefaultBranch 2>/dev/null)" != true ]; then
+    echo "gh-push-verified: refusing to push directly to default branch '$BRANCH'; use a feature branch" >&2
+    exit 1
+  fi
+  if [ -n "$FORCE" ]; then
+    echo "gh-push-verified: refusing to force-push default branch '$BRANCH'" >&2
+    exit 1
+  fi
 fi
 
 [ -n "$BASE_REF" ] || BASE_REF="origin/$DEF_BRANCH"
@@ -125,7 +137,7 @@ if [ -n "$REMOTE_TIP" ] && [ -z "$FORCE" ]; then
   git fetch --quiet origin "$BRANCH"
   if ! git merge-base --is-ancestor "$REMOTE_TIP" HEAD; then
     echo "gh-push-verified: remote branch '$BRANCH' ($REMOTE_TIP) has commits not in local HEAD." >&2
-    echo "  Rebase/merge origin/$BRANCH first, or pass -f to replace it with a squashed commit." >&2
+    echo "  Rebase/merge origin/$BRANCH first$FORCE_HINT." >&2
     exit 1
   fi
   DIFF_BASE="$REMOTE_TIP"
