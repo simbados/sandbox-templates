@@ -13,8 +13,15 @@ function rr --description 'rebuild all sandboxes and open all projects (rr open:
 
     set -l file (mktemp); or return 1
     rex do export_projects file=$file
+    set -l exported $status
     set -l projects (cat $file)
     rm -f $file
+    # Stop before anything is closed: a complete list ends with the line "end".
+    if test $exported -ne 0; or test "$projects[-1]" != end
+        echo 'Rex could not export the projects, nothing was closed: run rex config check, then rex config reload' >&2
+        return 1
+    end
+    set -e projects[-1]
     if not set -q projects[1]
         echo 'No projects from Rex: run rex config check' >&2
         return 1

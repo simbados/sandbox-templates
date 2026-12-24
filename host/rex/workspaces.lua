@@ -109,8 +109,24 @@ local function add_shell(session, p, label, beside, direction)
 end
 
 local function expand(path)
-  if path and path:sub(1, 2) == "~/" then return HOME .. path:sub(2) end
+  if type(path) == "string" and path:sub(1, 2) == "~/" then return HOME .. path:sub(2) end
   return path
+end
+
+-- Fails for a project that rr and sbx-up would misread: a relative path means another folder in
+-- each of them, and a tab or line break would split its line in the export.
+local function check(p)
+  for _, field in ipairs({ "name", "kit", "path", "mount", "sandbox" }) do
+    local value = p[field]
+    if value and (type(value) ~= "string" or value:find("%c")) then
+      error("workspaces: " .. field .. " of " .. ("%q"):format(p.name) .. " must be text without tabs or line breaks", 0)
+    end
+  end
+  for _, field in ipairs({ "path", "mount" }) do
+    if p[field] and p[field]:sub(1, 1) ~= "/" then
+      error("workspaces: " .. field .. " of " .. p.name .. " must start with / or ~/: " .. p[field], 0)
+    end
+  end
 end
 
 -- The same rules as sandbox_name and list_flavor in lib/sandbox.sh.
@@ -176,6 +192,7 @@ return function(projects)
   for _, p in ipairs(projects) do
     if type(p.name) ~= "string" then error("workspaces: a project has no name", 0) end
     p.kit = p.kit or "all"
+    check({ name = p.name, kit = p.kit, path = expand(p.path), mount = expand(p.mount), sandbox = p.sandbox })
     p.path = expand(p.path) or HOME .. "/projects/" .. p.name
     p.mount = expand(p.mount)
     p.agents = p.agents or (p.kit == "all" and { "claude", "codex", "antigravity" } or { p.kit })
@@ -200,6 +217,7 @@ return function(projects)
 
   -- The next three are for rr.fish.
   -- Writes one line per project: name, kit, path, mount (may be empty) and sandbox, separated by tabs.
+  -- The last line is "end", so rr notices a list that was cut off.
   rex.action{
     name = "export_projects",
     title = "Export Project List",
@@ -208,10 +226,14 @@ return function(projects)
     run = function(_, args)
       local f, err = io.open(args.file, "w")
       if not f then error(err, 0) end
+      local lines = {}
       for _, p in ipairs(projects) do
-        f:write(table.concat({ p.name, p.kit, p.path, p.mount or "", p.sandbox }, "\t"), "\n")
+        lines[#lines + 1] = table.concat({ p.name, p.kit, p.path, p.mount or "", p.sandbox }, "\t")
       end
-      f:close()
+      lines[#lines + 1] = "end\n"
+      local ok, write_err = f:write(table.concat(lines, "\n"))
+      local closed, close_err = f:close() -- a full disk may only show here
+      if not (ok and closed) then error("export failed: " .. tostring(write_err or close_err), 0) end
     end,
   }
 
