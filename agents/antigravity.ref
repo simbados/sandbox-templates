@@ -4,6 +4,6 @@
 # launch: what `sbx-up antigravity` runs in the sandbox (bash -lc '<launch>').
 # resume: the same, continuing the last conversation (sbx-up -C, which rebuild-open and reopen
 #   use); falls back to a new one when there is none.
-sbx/antigravity-mixin:1.6.2@sha256:bffcce81795e132a2bbbd0062bc82abe76c3a30bae6f398e281eaffa3733333b
+sbx/antigravity-mixin:1.6.3@sha256:1a947a03c38435592c4d13d62e9fcdfab5f709d2f4b061317568330b72e48345
 launch: agy
 resume: agy --continue || agy
