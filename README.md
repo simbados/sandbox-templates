@@ -118,8 +118,10 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
 - **A rebuild keeps** published ports and agent conversations, never logins. Running servers don't
   survive: put them in the project mixin as `startup` hooks
   ([example](project-template/.sbx-kits/project/project.yaml)).
-- **Locked files:** every start makes `.git/hooks`, `.git/config` and `.sbx-kits/` read-only (also
-  for the Mac). `sbx-up unlock` before `git push -u` or editing a mixin, ideally with the sandbox
+- **Locked files:** every start makes `.git/hooks`, `.git/config`, `.git/config.worktree`,
+  `.git/commondir` (or `.git` in a linked worktree) and `.sbx-kits/` read-only (also for the Mac).
+  Run host `git` from the main checkout rather than inside sandbox-writable subdirectories like
+  `.worktrees/`. `sbx-up unlock` before `git push -u` or editing a mixin, ideally with the sandbox
   stopped: until the next start, a running sandbox can change them too.
 - **Names** come from the folder name: `/a/shop` and `/b/shop` both map to `shop-<flavor>`, and
   `sbx-up` refuses the second. Give projects distinct folder names.

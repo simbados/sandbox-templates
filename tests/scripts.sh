@@ -528,7 +528,31 @@ refuse() {
 
 bin/sbx-up -y shell "$tmp/a/shop"
 test -d "$tmp/a/shop/.git/hooks"
-grep -q '.git/hooks' "$tmp/flags"
+test -f "$tmp/a/shop/.git/config"
+test -f "$tmp/a/shop/.git/config.worktree"
+test "$(cat "$tmp/a/shop/.git/commondir")" = "."
+grep -q 'uchg .*\.git/hooks .*\.git/config .*\.git/config\.worktree .*\.git/commondir' "$tmp/flags"
+# A tampered, NUL-containing, or non-regular (FIFO) .git/commondir is refused without hanging.
+printf '../evil\n' > "$tmp/a/shop/.git/commondir"
+refuse shell "$tmp/a/shop"
+grep -q 'unexpected .*commondir' "$tmp/error"
+printf '.\0\n' > "$tmp/a/shop/.git/commondir"
+refuse shell "$tmp/a/shop"
+grep -q 'unexpected .*commondir' "$tmp/error"
+rm -f "$tmp/a/shop/.git/commondir"
+mkfifo "$tmp/a/shop/.git/commondir"
+refuse shell "$tmp/a/shop"
+grep -q 'unexpected .*commondir' "$tmp/error"
+rm -f "$tmp/a/shop/.git/commondir"
+# -n dry run emits a valid quoted command for creating .git/commondir and creates nothing on disk.
+bin/sbx-up -n shell "$tmp/a/shop" > "$tmp/dry"
+test ! -e "$tmp/a/shop/.git/commondir"
+grep -Fq "printf '.\\n' > " "$tmp/dry"
+printf '.\n' > "$tmp/a/shop/.git/commondir"
+# sbx-up unlock clears the flags on all locked paths, including commondir and config.worktree.
+: > "$tmp/flags"
+bin/sbx-up unlock "$tmp/a/shop" 2>/dev/null
+grep -q 'nouchg .*\.git/config\.worktree .*\.git/commondir' "$tmp/flags"
 export EXISTING="shop-shell=$(cd -P "$tmp/a/shop" && pwd)"
 refuse shell "$tmp/b/shop"
 grep -q 'refusing reuse or removal' "$tmp/error"
