@@ -21,7 +21,6 @@
 #                                            project mixins; sbx removes the sandbox when the
 #                                            session ends (sbx run --rm), unless -k keeps it
 #   sbx-up [-n] kit [PATH]                   copy project-template/.sbx-kits/ into a project
-#   sbx-up [-n] unlock [PATH]                make the locked project files writable again (see below)
 #   sbx-up [-n] [-y] rebuild-open            rebuild every sandbox open in a Rex terminal (or,
 #                                            without rex, a tmux pane) and reattach each
 #                                            terminal to it (see below)
@@ -32,8 +31,7 @@
 #   ADDON  an optional mixin from this repo's addons/ (addons/ADDON/ADDON.yaml), e.g. +brain for
 #          project tasks. Added only when asked for: here, or for a project in
 #          ~/.config/sbx-up/addons (see "Add-ons" below)
-#   PATH   project directory, mounted as the workspace (default: current directory); for kit and
-#          unlock, the project to act on. For kit, the
+#   PATH   project directory, mounted as the workspace (default: current directory); for kit, the
 #          project to copy the template into
 #   ARGS   appended to the workload's launch command (`bash -l`); they replace the defaults
 #          `-l` (a login bash) for shell and all, `-lc '<launch>'` for an agent, from the `launch:`
@@ -64,9 +62,9 @@
 #   -b     build only: -r, but `sbx create` instead of `sbx run`, so nothing attaches (used by
 #          rebuild-open)
 #   -t     test only: create the sandbox from the current kits as try--<random>-<sandbox>, remove that
-#          again and leave the existing one alone. Like a start, it locks the project files and runs
-#          the project's hooks. Every rebuild does this first (see below). With rebuild-open: test
-#          every open sandbox, stop and rebuild nothing
+#          again and leave the existing one alone. Like a start, it runs the project's hooks. Every
+#          rebuild does this first (see below). With rebuild-open: test every open sandbox, stop and
+#          rebuild nothing
 #   -T     with -r, -b or rebuild-open: skip that test (faster, but a failed build leaves you without a sandbox)
 #   -c     sealed only: name the sandbox, so several sealed sandboxes of one flavor can run at once
 #          (`sbx-up sealed -c test claude` => sealed-claude-test, workspace ~/.cache/sbx-up/sealed-claude-test)
@@ -74,27 +72,23 @@
 #          `sbx-up sealed -k` with the same flavor and name reattaches to it like the other
 #          flavors do. A later sealed start without -k still removes it and empties the workspace.
 #
-# Before anything changes (sandbox removal, emptying a sealed workspace, locking, sbx), sbx-up
+# Before anything changes (sandbox removal, emptying a sealed workspace, sbx), sbx-up
 # asks for confirmation, e.g.:
-#   sandbox  shop-claude (create)
-#   mounts   ~/projects/shop
-#            ~/projects (ro)                (with -m ~/projects)
-#   kits     ~/projects/sandbox-templates/shell-base
-#            sbx/claude-mixin:2.1.330@sha256:ae80...
-#            ~/projects/sandbox-templates/personal
-#            ~/projects/shop/.sbx-kits/project
-#   locks    .git/hooks .git/config .sbx-kits
+#   sandbox   shop-claude (create)
+#   mounts    ~/projects/shop
+#             ~/projects (ro)                (with -m ~/projects)
+#   kits      ~/projects/sandbox-templates/shell-base
+#             sbx/claude-mixin:2.1.330@sha256:ae80...
+#             ~/projects/sandbox-templates/personal
+#             ~/projects/shop/.sbx-kits/project
+#   read-only .git/hooks .git/config .sbx-kits
 #   Start? [y/N]
 # A reused sandbox keeps the kits it was created with, so the prompt says so instead of listing them.
 #
-# Before starting shell or claude, sbx-up makes the project files that the host trusts read-only
-# with macOS's user immutable flag (chflags -R uchg): .git/hooks and .git/config, which git on the
-# host would run or obey, and .sbx-kits/, which the next sandbox is built from. The flag holds
-# through the sandbox's mount, so nothing inside the sandbox can change them. git on the host can't
-# write them either (e.g. `git config`, `git push -u`); `sbx-up unlock` clears the flag for that,
-# and the next sbx-up start sets it again. If chflags fails, sbx-up doesn't start the sandbox.
-# A project without .sbx-kits/ gets an empty one, locked like the rest: otherwise the sandbox could
-# create .sbx-kits/<name>/<name>.yaml and the next start would build the sandbox from it.
+# Project files the host trusts — .git/hooks and .git/config (or .git in a worktree), which git on
+# the host would run or obey, and .sbx-kits/, which the next sandbox is built from — are mounted
+# read-only inside the sandbox while staying writable on the Mac. A project without .sbx-kits/ (or
+# a git repo without .git/hooks/) gets an empty directory first so the sandbox can't create one.
 # The scanner in shell-base/skills/ ships inside the base (agent-skill@1), so it changes
 # with a rebuild (-r), like the rest of the kit.
 #
@@ -226,7 +220,8 @@ recheck_sandbox() {
 # sandbox with its recorded workspace mounts before stopping a tab.
 #   exec_project shop-all  =>  /Users/me/projects/shop
 exec_project() (
-  local NAME="$1" PROJECT list EXISTS RECORDED_MOUNTS SANDBOX_MOUNTS REUSE=1
+  local NAME="$1" PROJECT list EXISTS RECORDED_MOUNTS SANDBOX_MOUNTS RO_MOUNTS=() REUSE=1 REBUILD=""
+  [ -n "${REOPEN:-}" ] || REBUILD=1
   [ -f "$(addons_record "$NAME")" ] || return 1
   list="$(sbx ls --json)" || return 1
   PROJECT="$(jq -er --arg n "$NAME" '
@@ -234,13 +229,14 @@ exec_project() (
     | select(type == "string" and startswith("/") and (test("[[:cntrl:]]") | not))
   ' <<<"$list")" || return 1
   [ -d "$PROJECT" ] && [ "$(cd -P "$PROJECT" && pwd)" = "$PROJECT" ] || return 1
+  collect_ro_mounts "$PROJECT"
   check_workspace "$(mounts_record "$NAME")" "$list"
   [ -n "$EXISTS" ] || return 1
   SANDBOX_MOUNTS=(${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"})
   recheck_mounts
   if [ -n "${2:-}" ]; then
     [ "$PROJECT" = "$2" ] || return 1
-    set_lock uchg "$PROJECT" || return 1
+    validate_project_paths "$PROJECT" || return 1
   fi
   printf '%s\n' "$PROJECT"
 )
@@ -523,6 +519,22 @@ rebuild_open() {
     return
   fi
 
+  if [ -n "$REOPEN" ]; then
+    local list checked=" "
+    list="$(sbx ls --json)" || { echo "sbx-up: sbx ls failed, is sbx running?" >&2; exit 1; }
+    for i in "${!TERM_NAMES[@]}"; do
+      name="${TERM_NAMES[$i]}"
+      case "$checked" in *" $name "*) continue ;; esac
+      checked+="$name "
+      case "$name" in sealed-*) continue ;; esac
+      (
+        NAME="$name" PROJECT="${TERM_CWDS[$i]}" SEALED="" REBUILD="" TRY_ONLY="" RO_MOUNTS=()
+        collect_ro_mounts "$PROJECT"
+        check_workspace "$(mounts_record "$NAME")" "$list"
+      ) || { echo "sbx-up: nothing stopped; run rebuild-open instead to upgrade pre-existing sandboxes" >&2; exit 1; }
+    done
+  fi
+
   if [ -n "$TRY_ONLY" ]; then
     {
       echo "test a new build of each open sandbox (nothing is stopped or rebuilt):"
@@ -647,8 +659,7 @@ rebuild_open() {
 }
 
 # Copies every mixin of project-template/.sbx-kits/ into a project's .sbx-kits/, skipping the ones
-# the project already has. A locked .sbx-kits/ (every start locks it, even an empty one) is
-# unlocked first; the next start locks it again.
+# the project already has.
 #   copy_template ~/projects/shop   => ~/projects/shop/.sbx-kits/project/project.yaml
 copy_template() {
   local project="$1" src="$REPO/project-template/.sbx-kits" dir name copied=""
@@ -657,10 +668,6 @@ copy_template() {
   if [ -L "$project/.sbx-kits" ]; then
     echo "sbx-up: refusing symlink at $project/.sbx-kits" >&2
     exit 1
-  fi
-  if [ -d "$project/.sbx-kits" ] && command -v chflags >/dev/null 2>&1; then
-    run chflags -R nouchg "$project/.sbx-kits" ||
-      { echo "sbx-up: cannot unlock $project/.sbx-kits" >&2; exit 1; }
   fi
   for dir in "$src"/*/; do
     [ -d "$dir" ] || continue
@@ -1120,17 +1127,17 @@ fi
 
 # Without this, `-t reopen` would stop the tabs although only a test was asked for.
 if [ -n "$TRY_ONLY$SKIP_TRY" ]; then
-  case "${1:-}" in kit|unlock|reopen) echo "sbx-up: -t and -T do not go with $1" >&2; exit 2 ;; esac
+  case "${1:-}" in kit|reopen) echo "sbx-up: -t and -T do not go with $1" >&2; exit 2 ;; esac
   if [ -n "$TRY_ONLY" ] && [ -n "$SKIP_TRY" ]; then echo "sbx-up: -t and -T exclude each other" >&2; exit 2; fi
 fi
 
 SEALED=""
 SEALED_NAME=""
 SEALED_KEEP=""
-# -m only goes with a project sandbox: sealed mounts nothing from the host, and kit, unlock,
+# -m only goes with a project sandbox: sealed mounts nothing from the host, and kit,
 # rebuild-open and reopen start nothing (the last two pass on each sandbox's recorded mounts).
 case "${1:-}" in
-  sealed|kit|unlock|rebuild-open|reopen)
+  sealed|kit|rebuild-open|reopen)
     if [ ${#MOUNT_SPECS[@]} -gt 0 ]; then
       if [ "$1" = sealed ]; then
         echo "sbx-up: -m does not go with sealed: a sealed sandbox mounts nothing from the host" >&2
@@ -1164,13 +1171,6 @@ case "${1:-}" in
     shift
     [ $# -le 1 ] || usage
     copy_template "${1:-$PWD}"
-    exit 0
-    ;;
-  unlock)
-    shift
-    [ $# -le 1 ] || usage
-    set_lock nouchg "${1:-$PWD}"
-    [ -n "$DRY_RUN" ] || echo "sbx-up: unlocked; the next sbx-up start locks them again" >&2
     exit 0
     ;;
   rebuild-open|reopen)
@@ -1297,7 +1297,8 @@ for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; 
   esac
 done
 
-[ -n "$SEALED" ] || project_kits
+[ -n "$SEALED" ] || { validate_project_paths "$PROJECT"; project_kits; }
+collect_ro_mounts "$PROJECT"
 
 check_workspace "$(mounts_record "$NAME")"
 
@@ -1332,9 +1333,9 @@ if [ -z "$YES" ] && [ -z "$DRY_RUN" ]; then
   recheck_sandbox
 fi
 
-# Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
-# sandboxes mount an empty directory, so there is nothing to lock.
-[ -n "$SEALED" ] || set_lock uchg "$PROJECT"
+# Ensures .git/hooks and .sbx-kits/ exist so sbx can mount them read-only inside the sandbox
+# (see the header). Sealed sandboxes mount an empty directory, so there is nothing to protect.
+[ -n "$SEALED" ] || prepare_ro_mounts "$PROJECT"
 
 # Bake personal defaults into new sandboxes, including non-login sbx exec processes.
 KITS+=(--env-file "$REPO/personal/session.env")

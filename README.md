@@ -13,11 +13,10 @@ The export needs a new directory. Keep it outside mounted workspaces.
 scripts/export-work.sh ~/work-tools
 fish_add_path ~/work-tools/bin
 cd ~/projects/shop
-sbx-work -n all           # preview the kits, project and locks
+sbx-work -n all           # preview the kits, project and read-only mounts
 sbx-work codex            # also shell, claude, antigravity or all
 sbx-work -p shell         # opt into this project's .sbx-kits/ in a separate sandbox
 sbx-work -r codex         # discard this sandbox and recreate it
-sbx-work unlock           # release the same macOS file locks as sbx-up
 ```
 
 Both launchers share package hardening, tools, Claude artifact restrictions and the base network
@@ -53,7 +52,6 @@ sbx-up sealed claude         # throwaway, empty folder (-c NAME: several, -k: ke
 sbx-up rebuild-open          # rebuild every sandbox open in Rex/tmux and reattach the tabs
 sbx-up reopen -- brew upgrade sbx   # same without rebuild (after an sbx update)
 sbx-up kit                   # copy the project template into .sbx-kits/
-sbx-up unlock                # unlock .git/hooks, .git/config, .sbx-kits (relocked on next start)
 ```
 
 ## Shortcuts (fish)
@@ -118,9 +116,11 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
 - **A rebuild keeps** published ports and agent conversations, never logins. Running servers don't
   survive: put them in the project mixin as `startup` hooks
   ([example](project-template/.sbx-kits/project/project.yaml)).
-- **Locked files:** every start makes `.git/hooks`, `.git/config` and `.sbx-kits/` read-only (also
-  for the Mac). `sbx-up unlock` before `git push -u` or editing a mixin, ideally with the sandbox
-  stopped: until the next start, a running sandbox can change them too.
+- **Protected files:** `.git/hooks`, `.git/config` (or `.git` in a worktree) and `.sbx-kits/` are
+  mounted read-only inside the sandbox while staying writable on the Mac. (If an older repo still
+  has macOS file locks from an earlier version, run
+  `chflags -R nouchg .git/hooks .git/config .sbx-kits` — or `chflags nouchg .git` in a linked
+  worktree — once, and rebuild existing sandboxes once with `sbx-up -r` or `rr`.)
 - **Names** come from the folder name: `/a/shop` and `/b/shop` both map to `shop-<flavor>`, and
   `sbx-up` refuses the second. Give projects distinct folder names.
 - **Saved state** is in `~/.local/state/sbx-up/` (mounts, add-ons, restore).

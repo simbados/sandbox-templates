@@ -37,8 +37,8 @@ gh auth status. For workflow changes ask the user to push, then open the PR.
 If a GitHub project's trusted instructions explicitly require direct commits to main,
 work on main in the main checkout without a worktree or PR. If needed, run
 `git config --local verifiedpush.allowDefaultBranch true` in that clone.
-If .git/config is locked, ask the user to run `sbx-up unlock` on the host,
-set the option there and restart with `sbx-up` to restore the locks.
+Because .git/config is mounted read-only in the sandbox, ask the user to set
+that option on the host (it stays writable there).
 Review before pushing each commit with `gh-push-verified`, then run the
 `git reset --soft <sha>` command it prints. If absent, stop and check sync.
 Never force-push main. Workflow changes still require the user to push.

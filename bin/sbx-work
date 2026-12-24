@@ -9,13 +9,12 @@ source "$REPO/lib/sandbox.sh"
 
 usage() {
   echo 'Usage: sbx-work [-n] [-y] [-r] [-p] shell|all|AGENT [PATH]
-       sbx-work unlock [PATH]
   -n dry run, -y skip prompt, -p include project .sbx-kits/
   -r remove and recreate (loses sandbox history, ports and scoped secrets)' >&2
   exit "${1:-2}"
 }
 
-DRY_RUN="" YES="" REBUILD="" PROJECT_KITS=""
+DRY_RUN="" YES="" REBUILD="" TRY_ONLY="" PROJECT_KITS=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -n) DRY_RUN=1 ;;
@@ -38,10 +37,6 @@ if contains "$PROJECT" "$home" || inside "$PROJECT" "$home/Library"; then
   exit 1
 fi
 case "$PROJECT/" in */.*|*:*|*$'\n'*) echo "Refusing workspace $PROJECT" >&2; exit 1 ;; esac
-if [ "$1" = unlock ]; then
-  set_lock nouchg "$PROJECT"
-  exit 0
-fi
 FLAVOR=$1
 case "$FLAVOR" in
   shell|all) ;;
@@ -52,6 +47,8 @@ esac
 NAME="work--${PROJECT_KITS:+kits--}$(sandbox_name "$PROJECT" "$FLAVOR")"
 SEALED="" ALL_AGENT="" REUSE=""
 MOUNTS=()
+validate_project_paths "$PROJECT"
+collect_ro_mounts "$PROJECT"
 agent_kits
 [ -z "$PROJECT_KITS" ] || project_kits
 ARGS=()
@@ -68,7 +65,7 @@ if [ -z "$YES$DRY_RUN" ]; then
   check_workspace
   [ "$was" = "$EXISTS" ] || { echo "$NAME changed while waiting" >&2; exit 1; }
 fi
-set_lock uchg "$PROJECT"
+prepare_ro_mounts "$PROJECT"
 run cd "$PROJECT"
 if [ -z "$REUSE" ]; then
   [ -z "$EXISTS" ] || run sbx rm -f "$NAME"

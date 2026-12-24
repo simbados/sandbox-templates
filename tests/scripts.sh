@@ -92,8 +92,20 @@ if [[ $1 == ls ]]; then
   elif [[ -n ${LS_JSON:-} ]]; then
     echo "$LS_JSON"
   elif [[ -n ${EXISTING:-} ]]; then
-    jq -n --arg n "${EXISTING%%=*}" --arg w "${EXISTING#*=}" \
-      '[{name: $n, workspaces: (if $w == "" then [] else [$w] end)}]'
+    n="${EXISTING%%=*}" w="${EXISTING#*=}"
+    if [ -z "$w" ]; then
+      jq -n --arg n "$n" '[{name: $n, workspaces: []}]'
+    elif [[ $n == sealed-* ]]; then
+      jq -n --arg n "$n" --arg w "$w" '[{name: $n, workspaces: [$w]}]'
+    else
+      ws=("$w")
+      if [ -f "$w/.git" ]; then ws+=("$w/.git:ro")
+      elif [ -d "$w/.git" ]; then
+        ws+=("$w/.git/hooks:ro" "$w/.git/config:ro")
+      fi
+      ws+=("$w/.sbx-kits:ro")
+      jq -n --arg n "$n" '$ARGS.positional | [{name: $n, workspaces: .}]' --args "${ws[@]}"
+    fi
   else
     echo '[]'
   fi
@@ -124,10 +136,6 @@ else
       else exit 3; fi ;;
   esac
 fi
-STUB
-cat > "$tmp/bin/chflags" <<'STUB'
-#!/usr/bin/env bash
-echo "$*" >> "$HOME/flags"
 STUB
 chmod +x "$tmp/bin/"*
 # A private fixture repo stands in for the host-only clone. No installs in the real HOME.
@@ -185,8 +193,6 @@ chmod +x "$tmp/bin/"*
     if "$dest/sbx-up" -y shell "$dir" 2>"$tmp/error"; then fail; fi
     grep -q 'overlapping' "$tmp/error"
   done
-
-  "$dest/sbx-up" -n unlock "$HOME"
 
   # An update switches all commands together and keeps the old version usable.
   echo '# new' >> bin/sbx-up
@@ -420,10 +426,10 @@ fi
   done
   export SBX_TEMPLATES_DIR=$root
   "$work" -y all "$project"
-  grep -q "^create --skills=off --name work--work-app-all --kit sbx/antigravity-mixin:.* --kit sbx/claude-mixin:.* --kit sbx/codex-mixin:.* $out/shell-base $project$" "$tmp/calls"
+  grep -q "^create --skills=off --name work--work-app-all --kit sbx/antigravity-mixin:.* --kit sbx/claude-mixin:.* --kit sbx/codex-mixin:.* $out/shell-base $project $project/.sbx-kits:ro$" "$tmp/calls"
   grep -qx 'run --name work--work-app-all -- -l' "$tmp/calls"
   test "$(wc -l < "$tmp/calls")" -eq 2
-  if grep -E 'personal|addons|sbx-kits|exec|port ' "$tmp/calls"; then fail; fi
+  if grep -E 'personal|addons|--kit .*/\.sbx-kits/|exec|port ' "$tmp/calls"; then fail; fi
   "$work" -y -p shell "$project"
   grep -q "^create --skills=off --name work--kits--work-app-shell --kit $project/.sbx-kits/custom " "$tmp/calls"
   : > "$tmp/calls"
@@ -432,6 +438,10 @@ fi
   EXISTING="work--work-app-all=$project" "$work" -y -r all "$project"
   grep -qx 'rm -f work--work-app-all' "$tmp/calls"
   if grep -E 'exec|port |addons|personal' "$tmp/calls"; then fail; fi
+  # Inherited TRY_ONLY must not let sbx-work reuse an unprotected sandbox.
+  if TRY_ONLY=1 LS_JSON="[{\"name\":\"work--work-app-all\",\"workspaces\":[\"$project\"]}]" \
+     "$work" -y all "$project" 2>"$tmp/error"; then fail; fi
+  grep -q 'rebuild it once with -r' "$tmp/error"
   : > "$tmp/calls"
   if EXISTING="work--work-app-all=$tmp" "$work" -y -r all "$project" 2>/dev/null; then fail; fi
   if "$work" -y all +brain 2>/dev/null; then fail; fi
@@ -516,15 +526,28 @@ refuse() {
   test ! -s "$tmp/calls"
 }
 
+: > "$tmp/calls"
 bin/sbx-up -y shell "$tmp/a/shop"
 test -d "$tmp/a/shop/.git/hooks"
-grep -q '.git/hooks' "$tmp/flags"
-export EXISTING="shop-shell=$(cd -P "$tmp/a/shop" && pwd)"
+test -f "$tmp/a/shop/.git/config"
+test -d "$tmp/a/shop/.sbx-kits"
+a_shop=$(cd -P "$tmp/a/shop" && pwd)
+grep -q " $a_shop $a_shop/.git/hooks:ro $a_shop/.git/config:ro $a_shop/.sbx-kits:ro -- -l$" "$tmp/calls"
+export EXISTING="shop-shell=$a_shop"
 refuse shell "$tmp/b/shop"
 grep -q 'refusing reuse or removal' "$tmp/error"
 refuse -r shell "$tmp/b/shop"
 bin/sbx-up -y shell "$tmp/a/shop"
 grep -q '^run --name shop-shell' "$tmp/calls"
+# Pre-upgrade sandboxes or ones whose Git layout changed (e.g. git init after creation) are refused
+# on reuse, but allowed to rebuild (-r/-t).
+for prev in "[\"$a_shop\"]" "[\"$a_shop\", \"$a_shop/.sbx-kits:ro\"]"; do
+  LS_JSON="[{\"name\": \"shop-shell\", \"workspaces\": $prev}]" refuse shell "$tmp/a/shop"
+  grep -q 'rebuild it once with -r' "$tmp/error"
+  : > "$tmp/calls"
+  LS_JSON="[{\"name\": \"shop-shell\", \"workspaces\": $prev}]" bin/sbx-up -y -t shell "$tmp/a/shop" 2>/dev/null
+  grep -q "^create --name try--.* $a_shop $a_shop/.git/hooks:ro $a_shop/.git/config:ro $a_shop/.sbx-kits:ro$" "$tmp/calls"
+done
 export EXISTING="shop-shell="
 refuse shell "$tmp/a/shop"
 grep -q 'unknown workspace' "$tmp/error"
@@ -538,9 +561,11 @@ grep -q '^run --name sealed-shell' "$tmp/calls"
 bin/sbx-up -y shell "$tmp/sealed"
 grep -q 'run --name project-sealed-shell ' "$tmp/calls"
 touch "$tmp/linked/.git"
+: > "$tmp/calls"
 bin/sbx-up -y shell "$tmp/linked"
-grep -q 'uchg .git ' "$tmp/flags"
-# A symlink inside a locked path would leave its target writable.
+linked=$(cd -P "$tmp/linked" && pwd)
+grep -q " $linked $linked/.git:ro $linked/.sbx-kits:ro -- -l$" "$tmp/calls"
+# A symlink inside a protected path would leave its target writable.
 unset EXISTING
 ln -s ../../run.sh "$tmp/hooked/.git/hooks/post-checkout"
 refuse shell "$tmp/hooked"
@@ -648,14 +673,14 @@ ln -s "$root/personal" "$tmp/p/outer/tpl/personal"
 p=$(cd -P "$tmp/p" && pwd)
 : > "$tmp/calls"
 bin/sbx-up -y -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub"
-grep -q "^run --name hub-shell .*/shell-base $p/hub $p/notes:ro $p/lib -- -l$" "$tmp/calls"
+grep -q "^run --name hub-shell .*/shell-base $p/hub $p/hub/.sbx-kits:ro $p/notes:ro $p/lib -- -l$" "$tmp/calls"
 printf '%s\n' "$p/notes:ro" "$p/lib" | cmp - "$XDG_STATE_HOME/sbx-up/mounts/hub-shell"
 # Without -m nothing changes: the project is the only workspace, and an old record goes.
 bin/sbx-up -y -m "$tmp/p/notes" shell "$tmp/p/hub2"
 test -s "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
 : > "$tmp/calls"
 bin/sbx-up -y shell "$tmp/p/hub2"
-grep -qx "run --name hub2-shell --kit $root/personal --env-file $root/personal/session.env $root/shell-base $p/hub2 -- -l" "$tmp/calls"
+grep -qx "run --name hub2-shell --kit $root/personal --env-file $root/personal/session.env $root/shell-base $p/hub2 $p/hub2/.sbx-kits:ro -- -l" "$tmp/calls"
 test ! -e "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
 # Refusals, each before anything runs.
 for case in "$tmp/p/nope:not a directory" "$tmp/p/link:symlink" "$tmp/p/a,b:contains" \
@@ -680,19 +705,19 @@ if [ "$(id -u)" != 0 ]; then
 fi
 refuse -m "$tmp/p/notes" -m "$tmp/p/notes:ro" shell "$tmp/p/hub"
 grep -q 'given twice' "$tmp/error"
-for cmd in "sealed shell" "kit" "unlock" "rebuild-open" "reopen"; do
+for cmd in "sealed shell" "kit" "rebuild-open" "reopen"; do
   refuse -m "$tmp/p/notes" $cmd
   grep -q -- '-m does not go with' "$tmp/error"
 done
 # The hub case: a read-only mount may contain sandbox-templates and the project, not read-write.
 : > "$tmp/calls"
 "$tmp/p/outer/tpl/bin/sbx-up" -y -m "$tmp/p/outer" shell "$tmp/p/hub"
-grep -q " $p/hub $p/outer:ro -- -l$" "$tmp/calls"
+grep -q " $p/hub $p/hub/.sbx-kits:ro $p/outer:ro -- -l$" "$tmp/calls"
 if "$tmp/p/outer/tpl/bin/sbx-up" -y -m "$tmp/p/outer:rw" shell "$tmp/p/hub" 2>"$tmp/error"; then fail; fi
 grep -q 'contains sandbox-templates' "$tmp/error"
 printf '%s\n' "$p/notes:ro" "$p/lib" > "$XDG_STATE_HOME/sbx-up/mounts/hub-shell"
-# Reuse: sbx must list exactly the project and the recorded mounts; other -m only warns.
-export LS_JSON="[{\"name\": \"hub-shell\", \"workspaces\": [\"$p/hub\", \"$p/notes:ro\", \"$p/lib\"]}]"
+# Reuse: sbx must list exactly the project, its :ro mounts, and the recorded mounts; other -m only warns.
+export LS_JSON="[{\"name\": \"hub-shell\", \"workspaces\": [\"$p/hub\", \"$p/hub/.sbx-kits:ro\", \"$p/notes:ro\", \"$p/lib\"]}]"
 : > "$tmp/calls"
 bin/sbx-up -y -m "$tmp/p/lib:rw" shell "$tmp/p/hub" 2> "$tmp/error"
 grep -qx 'run --name hub-shell -- -l' "$tmp/calls"
@@ -734,13 +759,13 @@ bin/sbx-up -y shell "$tmp/p/hub" 2> "$tmp/error"
 if grep -q 'keeps the mounts' "$tmp/error"; then echo "warned without -m" >&2; exit 1; fi
 export LS_JSON="[{\"name\": \"hub-shell\", \"workspaces\": [\"$p/hub\"]}]"
 refuse shell "$tmp/p/hub"
-grep -q "mounts $p/hub, not $p/hub, $p/notes:ro, $p/lib; refusing" "$tmp/error"
+grep -q "mounts $p/hub, not $p/hub, $p/hub/.sbx-kits:ro, $p/notes:ro, $p/lib; refusing" "$tmp/error"
 # A project path with a newline is one workspace, not two.
 mkdir -p "$tmp/p/new
 line"
 nl=$(cd -P "$tmp/p/new
 line" && pwd)
-export LS_JSON="$(jq -nc --arg w "$nl" '[{name: "new\nline-shell", workspaces: [$w]}]')"
+export LS_JSON="$(jq -nc --arg w "$nl" '[{name: "new\nline-shell", workspaces: [$w, ($w + "/.sbx-kits:ro")]}]')"
 : > "$tmp/calls"
 bin/sbx-up -y shell "$nl" 2>/dev/null
 grep -q '^line-shell -- -l$' "$tmp/calls"  # reused: sbx run --name <new, newline, line-shell> -- -l
@@ -842,12 +867,12 @@ n=$(($(cat "$HOME/od-count" 2>/dev/null || echo 0) + 1)); echo "$n" > "$HOME/od-
 STUB
 chmod +x "$tmp/bin/od"
 : > "$tmp/calls"
-if LS_JSON="$(jq -nc --arg w "$keep" '[{name:"keep-claude",workspaces:[$w]},{name:"try--aaaaaaaa-keep-claude",workspaces:["/other"]}]')" \
+if LS_JSON="$(jq -nc --arg w "$keep" '[{name:"keep-claude",workspaces:[$w,($w+"/.sbx-kits:ro")]},{name:"try--aaaaaaaa-keep-claude",workspaces:["/other"]}]')" \
   FAIL_CREATE='try--.*' bin/sbx-up -y -r claude "$keep" 2>/dev/null; then fail; fi
 grep -q '^rm -f try--bbbbbbbb-keep-claude$' "$tmp/calls"
 if grep -q aaaaaaaa "$tmp/calls"; then echo "touched a sandbox it did not create" >&2; exit 1; fi
 rm "$tmp/bin/od"
-for cmd in kit unlock reopen; do
+for cmd in kit reopen; do
   if bin/sbx-up -y -t $cmd 2>"$tmp/error2"; then echo "accepted -t $cmd" >&2; exit 1; fi
   grep -q 'do not go with' "$tmp/error2"
 done
@@ -1014,14 +1039,14 @@ test "$(all_agent all 'sbx run --name shop-all -- -lc claude --continue --permis
 test "$(all_agent all 'sbx run --name shop-all -- -lc codex')" = ' codex'
 # se tabs: one rebuild per named sandbox, one safe command per tab. No live PIDs.
 (
-  mkdir -p "$tmp"/{personal-brain,cooking,rehab-app,terminals} "$XDG_STATE_HOME/sbx-up/addons"
+  mkdir -p "$tmp"/{personal-brain,cooking,rehab-app}/.sbx-kits "$tmp/terminals" "$XDG_STATE_HOME/sbx-up/addons"
   export PATH="$tmp/terminals:$PATH"
   for name in personal-brain-antigravity.claude cooking-claude rehab-app-all; do
     touch "$XDG_STATE_HOME/sbx-up/addons/$name"
   done
   export LS_JSON=$(jq -nc --arg d "$(cd -P "$tmp" && pwd)" '
     ["personal-brain-antigravity.claude","cooking-claude","rehab-app-all"]
-    | map({name: ., workspaces: [$d + "/" + sub("-[^-]+$";"")]})')
+    | map(($d + "/" + sub("-[^-]+$";"")) as $w | {name: ., workspaces: [$w, ($w + "/.sbx-kits:ro")]})')
   cat > "$tmp/terminals/rex" <<'STUB'
 #!/usr/bin/env bash
 case "$1 $2" in
@@ -1117,8 +1142,30 @@ time.sleep(30)' "$tmp/sig-ready" & pid=$!
   grep -q 'exec in sealed sandbox sealed-claude-test' "$tmp/notices"
   LS_JSON='[{"name":"cooking-claude","workspaces":["/missing"]}]' bin/sbx-up -n reopen > "$tmp/plan" 2>"$tmp/notices"
   if grep -q '^kill ' "$tmp/plan"; then fail; fi
+  # reopen refuses before sending SIGHUP when a tab's sandbox lacks current :ro mounts.
+  (
+    cooking=$(cd -P "$tmp/cooking" && pwd)
+    cat > "$tmp/terminals/ps" <<PS
+#!/usr/bin/env bash
+case "\$5" in 900002) echo 'sbx run --name cooking-claude -- -l' ;; esac
+PS
+    cat > "$tmp/terminals/rex" <<REX
+#!/usr/bin/env bash
+case "\$1 \$2" in
+  'ls --json') echo '{"sessions":[{"session_id":"session:01"}]}' ;;
+  'block ls') echo 'block:2' ;;
+  'block call') echo '{"foreground":{"name":"sbx","pid":900002,"cwd":"$cooking"}}' ;;
+  *) exit 1 ;;
+esac
+REX
+    chmod +x "$tmp/terminals/"*
+    if LS_JSON="[{\"name\":\"cooking-claude\",\"workspaces\":[\"$cooking\"]}]" \
+       bin/sbx-up -n reopen > "$tmp/plan" 2>"$tmp/notices"; then fail; fi
+    grep -q 'nothing stopped' "$tmp/notices"
+    if grep -q '^kill ' "$tmp/plan"; then fail; fi
+  )
 )
-# The prompt lists the mounts and the read-write repo's locks (it reads /dev/tty).
+# The prompt lists the mounts and the protected read-only paths (it reads /dev/tty).
 rc=0
 run_in_pty $'n\n' bin/sbx-up -m "$tmp/p/notes" -m "$tmp/p/lib:rw" shell "$tmp/p/hub2" \
   > "$tmp/prompt" 2>&1 || rc=$?
@@ -1126,6 +1173,7 @@ test "$rc" -eq 1
 grep -q 'not started' "$tmp/prompt"
 grep -q 'notes (ro)' "$tmp/prompt"
 grep -q 'lib (rw)' "$tmp/prompt"
+grep -q 'read-only \.sbx-kits' "$tmp/prompt"
 
 echo '  - uses: docker://registry.example.invalid/tool:latest' > "$tmp/.github/workflows/test.yml"
 if bash .github/scripts/verify-action-shas.sh "$tmp" > "$tmp/result" 2>&1; then fail; fi

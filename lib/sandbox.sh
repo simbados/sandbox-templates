@@ -39,72 +39,67 @@ contains() {
 }
 
 # Project files the host trusts, relative to the project: git runs the hooks and obeys the config,
-# and sbx-up builds the next sandbox from .sbx-kits/. Locked before every start (set_lock).
-LOCK_PATHS=(.git/hooks .git/config .sbx-kits)
+# and sbx-up builds the next sandbox from .sbx-kits/. Mounted read-only in the sandbox so they
+# stay writable on the host without macOS file locks.
+PROTECTED_PATHS=(.git/hooks .git/config .sbx-kits)
 
-# Prints the LOCK_PATHS that exist in a project, one per line.
-#   ~/projects/shop (a git repo without .sbx-kits/)  =>  .git/hooks
-#                                                         .git/config
-existing_lock_paths() {
-  local path
-  if [ -f "$1/.git" ]; then printf '%s\n' .git; fi
-  for path in "${LOCK_PATHS[@]}"; do
-    [ ! -e "$1/$path" ] || printf '%s\n' "$path"
-  done
+# Populates RO_MOUNTS with the nested :ro mounts for a project (empty for sealed sandboxes).
+#   collect_ro_mounts ~/projects/shop  =>  RO_MOUNTS=(.../shop/.git/hooks:ro .../shop/.git/config:ro .../shop/.sbx-kits:ro)
+collect_ro_mounts() {
+  local project="$1"
+  RO_MOUNTS=()
+  [ -z "${SEALED:-}" ] || return 0
+  if [ -f "$project/.git" ]; then
+    RO_MOUNTS+=("$project/.git:ro")
+  elif [ -d "$project/.git" ]; then
+    RO_MOUNTS+=("$project/.git/hooks:ro" "$project/.git/config:ro")
+  fi
+  RO_MOUNTS+=("$project/.sbx-kits:ro")
 }
 
-# Sets (uchg) or clears (nouchg) macOS's user immutable flag on a project's LOCK_PATHS; exits when
-# chflags is missing or fails, so a sandbox never starts on writable files. Locking creates a
-# missing .sbx-kits/ first, empty, so the sandbox can't create one with its own mixins.
-#   set_lock uchg ~/projects/shop   =>  chflags -R uchg .git/hooks .git/config .sbx-kits
-#   set_lock uchg ~/projects/notes (no .sbx-kits/)  =>  mkdir .sbx-kits; chflags -R uchg ... .sbx-kits
-set_lock() {
-  local flag="$1" project="$2" paths=() path
+# Checks that a project does not overlap the host install or hold symlinks in protected paths.
+# A symlink inside a read-only mount still resolves to its writable target, so symlinks there
+# are refused.
+validate_project_paths() {
+  local project="$1" protected path existing=()
   [ -d "$project" ] || { echo "${LAUNCHER:-sbx-up}: not a directory: $project" >&2; exit 1; }
-  project="$(cd -P "$project" && pwd)"
+  project="$(cd -P "$project" && pwd && echo x)"
+  project="${project%$'\n'x}"
   # Never give a sandbox write access to the installed commands or release store.
-  if [ "$flag" = uchg ]; then
-    local protected
-    for protected in "$HOME/.local/bin" "$HOME/.local/share/sbx-templates"; do
-      if [ -d "$protected" ] && { inside "$project" "$protected" || contains "$project" "$protected"; }; then
-        echo "$LAUNCHER: refusing workspace overlapping $protected" >&2
-        exit 1
-      fi
-    done
-  fi
-  for path in .git "${LOCK_PATHS[@]}"; do
+  for protected in "$HOME/.local/bin" "$HOME/.local/share/sbx-templates"; do
+    if [ -d "$protected" ] && { inside "$project" "$protected" || contains "$project" "$protected"; }; then
+      echo "${LAUNCHER:-sbx-up}: refusing workspace overlapping $protected" >&2
+      exit 1
+    fi
+  done
+  for path in .git "${PROTECTED_PATHS[@]}"; do
     if [ -L "$project/$path" ]; then
       echo "${LAUNCHER:-sbx-up}: refusing symlink at $project/$path" >&2
       exit 1
     fi
   done
-  while IFS= read -r path; do paths+=("$path"); done < <(existing_lock_paths "$project")
-  # chflags -R locks a symlink, not its target: a hook linked to a file the sandbox can edit would
-  # stay writable and still run on the host. So nothing inside a locked path may be a symlink.
-  if [ "$flag" = uchg ] && [ ${#paths[@]} -gt 0 ] &&
-     [ -n "$(cd "$project" && find "${paths[@]}" -type l -print -quit)" ]; then
-    echo "${LAUNCHER:-sbx-up}: refusing symlinks inside ${paths[*]} in $project:" >&2
-    (cd "$project" && find "${paths[@]}" -type l) >&2
-    exit 1
-  fi
-  if [ "$flag" = uchg ]; then
-    [ -e "$project/.sbx-kits" ] || paths+=(.sbx-kits)
-    if [ -d "$project/.git" ] && [ ! -e "$project/.git/hooks" ]; then
-      paths+=(.git/hooks)
-    fi
-  fi
-  [ ${#paths[@]} -gt 0 ] || return 0
-  if ! command -v chflags >/dev/null 2>&1; then
-    echo "${LAUNCHER:-sbx-up}: chflags not found (macOS only), cannot lock ${paths[*]} in $project" >&2
-    exit 1
-  fi
-  for path in "${paths[@]}"; do
-    if [ "$flag" = uchg ] && [ ! -e "$project/$path" ]; then
-      run mkdir -p "$project/$path" || exit 1
-    fi
+  if [ -f "$project/.git" ]; then existing+=(.git); fi
+  for path in "${PROTECTED_PATHS[@]}"; do
+    [ ! -e "$project/$path" ] || existing+=("$path")
   done
-  ( cd "$project" && run chflags -R "$flag" "${paths[@]}" ) ||
-    { echo "${LAUNCHER:-sbx-up}: chflags $flag failed in $project, not continuing" >&2; exit 1; }
+  if [ ${#existing[@]} -gt 0 ] &&
+     [ -n "$(cd "$project" && find "${existing[@]}" -type l -print -quit)" ]; then
+    echo "${LAUNCHER:-sbx-up}: refusing symlinks inside ${existing[*]} in $project:" >&2
+    (cd "$project" && find "${existing[@]}" -type l) >&2
+    exit 1
+  fi
+}
+
+# Validates protected paths and creates missing .sbx-kits/, .git/hooks/ and .git/config so sbx can
+# mount them read-only (otherwise the sandbox could create them inside the writable workspace).
+prepare_ro_mounts() {
+  local project="$1"
+  validate_project_paths "$project"
+  [ -e "$project/.sbx-kits" ] || run mkdir -p "$project/.sbx-kits" || exit 1
+  if [ -d "$project/.git" ]; then
+    [ -e "$project/.git/hooks" ] || run mkdir -p "$project/.git/hooks" || exit 1
+    [ -e "$project/.git/config" ] || run touch "$project/.git/config" || exit 1
+  fi
 }
 
 # Shortens a path under $HOME for display.
@@ -116,19 +111,26 @@ tilde() {
   esac
 }
 
-# The paths set_lock locks in a project, on one line, as the prompt shows them.
-#   lock_list ~/projects/notes (git, no .sbx-kits/)  =>  .git/hooks .git/config .sbx-kits (new, empty)
-lock_list() {
-  local locks
-  locks="$(existing_lock_paths "$1" | tr '\n' ' ')"
-  [ -e "$1/.sbx-kits" ] || [ -L "$1/.sbx-kits" ] || locks+=".sbx-kits (new, empty) "
-  printf '%s\n' "${locks% }"
+# The nested paths mounted read-only in a project, on one line, as the prompt shows them.
+#   ro_list ~/projects/notes (git, no .sbx-kits/)  =>  .git/hooks .git/config .sbx-kits (new, empty)
+ro_list() {
+  local item rel out=""
+  for item in ${RO_MOUNTS[@]+"${RO_MOUNTS[@]}"}; do
+    rel="${item#"$1/"}"
+    rel="${rel%:ro}"
+    if [ ! -e "$1/$rel" ] && [ ! -L "$1/$rel" ]; then
+      out+="$rel (new, empty) "
+    else
+      out+="$rel "
+    fi
+  done
+  printf '%s\n' "${out% }"
 }
 
 # Shows what is about to start and asks on the terminal; exits unless the answer is y or yes.
-# Skipped with -y and for -n. Reads globals NAME, PROJECT, REPO, KITS, REUSE, EXISTS, SEALED.
+# Skipped with -y and for -n. Reads globals NAME, PROJECT, REPO, KITS, REUSE, EXISTS, SEALED, RO_MOUNTS.
 confirm() {
-  local action="create" first=1 item answer locks extra
+  local action="create" first=1 item answer ro extra
   if [ -n "$REUSE" ]; then
     action="reuse"
   elif [ -n "$EXISTS" ]; then
@@ -154,8 +156,8 @@ confirm() {
       done
     fi
     if [ -z "$SEALED" ]; then
-      locks="$(lock_list "$PROJECT")"
-      [ -z "$locks" ] || printf 'locks    %s\n' "$locks"
+      ro="$(ro_list "$PROJECT")"
+      [ -z "$ro" ] || printf 'read-only %s\n' "$ro"
     fi
   } >&2
   ask_tty "Start? [y/N] "
@@ -320,14 +322,13 @@ project_kits() {
 
 # Sets EXISTS=1 if sandbox NAME exists, else EXISTS="". Names come from the folder name only, so
 # /a/shop and /b/shop both map to shop-claude, and reuse and removal act on the name: so an
-# existing sandbox must mount PROJECT and no other, or sbx-up stops. Fails closed: if sbx can't
-# list its sandboxes (e.g. still restarting after an update), an existing one would look missing
-# and be created again from scratch.
-#   sbx ls --json  =>  [{"name": "shop-claude", "workspaces": ["/Users/me/projects/shop"], ...}]
-# Besides PROJECT it must mount exactly the extra mounts recorded for it (-m), in that order:
-#   record "/Users/me/projects:ro"  =>  workspaces must be ["/Users/me/notes", "/Users/me/projects:ro"]
+# existing sandbox must mount PROJECT, its nested RO_MOUNTS, and no other, or sbx-up stops. Fails
+# closed: if sbx can't list its sandboxes (e.g. still restarting after an update), an existing one
+# would look missing and be created again from scratch.
+#   sbx ls --json  =>  [{"name": "shop-claude", "workspaces": ["/Users/me/projects/shop", ".../.sbx-kits:ro"], ...}]
+# Besides PROJECT and RO_MOUNTS it must mount exactly the extra mounts recorded for it (-m), in order.
 check_workspace() {
-  local list workspace expected record line
+  local list workspace expected rec_json record line
   list="${2:-}"
   [ -n "$list" ] || list="$(sbx ls --json)" || { echo "${LAUNCHER:-sbx-up}: sbx ls failed, is sbx running?" >&2; exit 1; }
   command -v jq >/dev/null 2>&1 || { echo "${LAUNCHER:-sbx-up}: jq not found (part of macOS 15+)" >&2; exit 1; }
@@ -344,24 +345,44 @@ check_workspace() {
       [ -z "$line" ] || RECORDED_MOUNTS+=("$line")
     done <"$record"
   fi
-  expected="$(jq -nc '$ARGS.positional' --args "$PROJECT" ${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"})"
-  if ! jq -e --arg n "$NAME" --argjson w "$expected" \
+  expected="$(jq -nc '$ARGS.positional' --args "$PROJECT" \
+    ${RO_MOUNTS[@]+"${RO_MOUNTS[@]}"} ${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"})"
+  if jq -e --arg n "$NAME" --argjson w "$expected" \
        'first(.[] | select(.name == $n)) | .workspaces == $w' <<<"$list" >/dev/null; then
-    workspace="$(jq -r --arg n "$NAME" 'first(.[] | select(.name == $n)) | .workspaces
-      | if type == "array" and all(.[]; type == "string") then join(", ") else "" end' <<<"$list")"
-    if [ ${#RECORDED_MOUNTS[@]} -eq 0 ]; then
-      echo "${LAUNCHER:-sbx-up}: $NAME mounts ${workspace:-an unknown workspace}, not $PROJECT; refusing reuse or removal" >&2
-    else
-      echo "${LAUNCHER:-sbx-up}: $NAME mounts ${workspace:-an unknown workspace}, not $(jq -r 'join(", ")' <<<"$expected"); refusing reuse or removal" >&2
-    fi
-    exit 1
+    return 0
   fi
+  # A sandbox created before nested :ro mounts or before a project's Git layout changed still
+  # mounts PROJECT, a subset of its known protected :ro paths, and RECORDED_MOUNTS. Allow
+  # rebuilding (-r/-b) or test-building (-t) it, but refuse reusing it without matching protection.
+  if [ ${#RO_MOUNTS[@]} -gt 0 ]; then
+    rec_json="$(jq -nc '$ARGS.positional' --args ${RECORDED_MOUNTS[@]+"${RECORDED_MOUNTS[@]}"})"
+    if jq -e --arg n "$NAME" --arg p "$PROJECT" --argjson rec "$rec_json" '
+         first(.[] | select(.name == $n)) | .workspaces as $w |
+         ($w | type == "array") and
+         ($w | length >= (1 + ($rec | length))) and
+         ($w[0] == $p) and
+         ($w[($w | length) - ($rec | length):] == $rec) and
+         ($w[1:($w | length) - ($rec | length)] | all(
+           . == ($p + "/.git:ro") or . == ($p + "/.git/hooks:ro") or
+           . == ($p + "/.git/config:ro") or . == ($p + "/.sbx-kits:ro")
+         ))
+       ' <<<"$list" >/dev/null; then
+      [ -z "${REBUILD:-}${TRY_ONLY:-}" ] || return 0
+      echo "${LAUNCHER:-sbx-up}: $NAME's read-only mounts for .git/.sbx-kits don't match this project anymore; rebuild it once with -r" >&2
+      exit 1
+    fi
+  fi
+  workspace="$(jq -r --arg n "$NAME" 'first(.[] | select(.name == $n)) | .workspaces
+    | if type == "array" and all(.[]; type == "string") then join(", ") else "" end' <<<"$list")"
+  echo "${LAUNCHER:-sbx-up}: $NAME mounts ${workspace:-an unknown workspace}, not $(jq -r 'join(", ")' <<<"$expected"); refusing reuse or removal" >&2
+  exit 1
 }
 # Append the same kit stack and workspaces to create and run.
 # Example: CMD=(sbx create --name "$NAME"); append_workspace
 append_workspace() {
   [ ${#KITS[@]} -eq 0 ] || CMD+=("${KITS[@]}")
   CMD+=("$REPO/shell-base" "$PROJECT")
+  [ ${#RO_MOUNTS[@]} -eq 0 ] || CMD+=("${RO_MOUNTS[@]}")
   [ ${#MOUNTS[@]} -eq 0 ] || CMD+=("${MOUNTS[@]}")
 }
 
