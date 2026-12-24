@@ -101,7 +101,7 @@ if [[ $1 == ls ]]; then
       ws=("$w")
       if [ -f "$w/.git" ]; then ws+=("$w/.git:ro")
       elif [ -d "$w/.git" ]; then
-        ws+=("$w/.git/hooks:ro" "$w/.git/config:ro")
+        ws+=("$w/.git/hooks:ro" "$w/.git/config:ro" "$w/.git/config.worktree:ro" "$w/.git/commondir:ro")
       fi
       ws+=("$w/.sbx-kits:ro")
       jq -n --arg n "$n" '$ARGS.positional | [{name: $n, workspaces: .}]' --args "${ws[@]}"
@@ -530,9 +530,16 @@ refuse() {
 bin/sbx-up -y shell "$tmp/a/shop"
 test -d "$tmp/a/shop/.git/hooks"
 test -f "$tmp/a/shop/.git/config"
+test -f "$tmp/a/shop/.git/config.worktree"
+test "$(cat "$tmp/a/shop/.git/commondir")" = "."
 test -d "$tmp/a/shop/.sbx-kits"
 a_shop=$(cd -P "$tmp/a/shop" && pwd)
-grep -q " $a_shop $a_shop/.git/hooks:ro $a_shop/.git/config:ro $a_shop/.sbx-kits:ro -- -l$" "$tmp/calls"
+grep -q " $a_shop $a_shop/.git/hooks:ro $a_shop/.git/config:ro $a_shop/.git/config.worktree:ro $a_shop/.git/commondir:ro $a_shop/.sbx-kits:ro -- -l$" "$tmp/calls"
+# A tampered .git/commondir pointing elsewhere is refused before starting.
+printf '../evil\n' > "$tmp/a/shop/.git/commondir"
+refuse shell "$tmp/a/shop"
+grep -q 'unexpected .*commondir' "$tmp/error"
+printf '.\n' > "$tmp/a/shop/.git/commondir"
 export EXISTING="shop-shell=$a_shop"
 refuse shell "$tmp/b/shop"
 grep -q 'refusing reuse or removal' "$tmp/error"
@@ -541,12 +548,13 @@ bin/sbx-up -y shell "$tmp/a/shop"
 grep -q '^run --name shop-shell' "$tmp/calls"
 # Pre-upgrade sandboxes or ones whose Git layout changed (e.g. git init after creation) are refused
 # on reuse, but allowed to rebuild (-r/-t).
-for prev in "[\"$a_shop\"]" "[\"$a_shop\", \"$a_shop/.sbx-kits:ro\"]"; do
+for prev in "[\"$a_shop\"]" "[\"$a_shop\", \"$a_shop/.sbx-kits:ro\"]" \
+    "[\"$a_shop\", \"$a_shop/.git/hooks:ro\", \"$a_shop/.git/config:ro\", \"$a_shop/.sbx-kits:ro\"]"; do
   LS_JSON="[{\"name\": \"shop-shell\", \"workspaces\": $prev}]" refuse shell "$tmp/a/shop"
   grep -q 'rebuild it once with -r' "$tmp/error"
   : > "$tmp/calls"
   LS_JSON="[{\"name\": \"shop-shell\", \"workspaces\": $prev}]" bin/sbx-up -y -t shell "$tmp/a/shop" 2>/dev/null
-  grep -q "^create --name try--.* $a_shop $a_shop/.git/hooks:ro $a_shop/.git/config:ro $a_shop/.sbx-kits:ro$" "$tmp/calls"
+  grep -q "^create --name try--.* $a_shop $a_shop/.git/hooks:ro $a_shop/.git/config:ro $a_shop/.git/config.worktree:ro $a_shop/.git/commondir:ro $a_shop/.sbx-kits:ro$" "$tmp/calls"
 done
 export EXISTING="shop-shell="
 refuse shell "$tmp/a/shop"

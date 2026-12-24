@@ -116,11 +116,13 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
 - **A rebuild keeps** published ports and agent conversations, never logins. Running servers don't
   survive: put them in the project mixin as `startup` hooks
   ([example](project-template/.sbx-kits/project/project.yaml)).
-- **Protected files:** `.git/hooks`, `.git/config` (or `.git` in a worktree) and `.sbx-kits/` are
-  mounted read-only inside the sandbox while staying writable on the Mac. (If an older repo still
-  has macOS file locks from an earlier version, run
-  `chflags -R nouchg .git/hooks .git/config .sbx-kits` — or `chflags nouchg .git` in a linked
-  worktree — once, and rebuild existing sandboxes once with `sbx-up -r` or `rr`.)
+- **Protected files:** `.git/hooks`, `.git/config`, `.git/config.worktree`, `.git/commondir` (or
+  `.git` in a linked worktree) and `.sbx-kits/` are mounted read-only inside the sandbox while
+  staying writable on the Mac. Run host `git` from the main checkout rather than inside
+  sandbox-writable subdirectories like `.worktrees/`. (If an older repo still has macOS file locks
+  from an earlier version, run `chflags -R nouchg .git/hooks .git/config .sbx-kits` — or
+  `chflags nouchg .git` in a linked worktree — once, and rebuild existing sandboxes once with
+  `sbx-up -r` or `rr`.)
 - **Names** come from the folder name: `/a/shop` and `/b/shop` both map to `shop-<flavor>`, and
   `sbx-up` refuses the second. Give projects distinct folder names.
 - **Saved state** is in `~/.local/state/sbx-up/` (mounts, add-ons, restore).

@@ -38,13 +38,14 @@ contains() {
   inside "$2" "$1" || { [ -e "/System/Volumes/Data$2" ] && inside "/System/Volumes/Data$2" "$1"; }
 }
 
-# Project files the host trusts, relative to the project: git runs the hooks and obeys the config,
+# Project files the host trusts, relative to the project: git runs the hooks and obeys config,
+# config.worktree and commondir (which can otherwise redirect config/hooks to a writable path),
 # and sbx-up builds the next sandbox from .sbx-kits/. Mounted read-only in the sandbox so they
 # stay writable on the host without macOS file locks.
-PROTECTED_PATHS=(.git/hooks .git/config .sbx-kits)
+PROTECTED_PATHS=(.git/hooks .git/config .git/config.worktree .git/commondir .sbx-kits)
 
 # Populates RO_MOUNTS with the nested :ro mounts for a project (empty for sealed sandboxes).
-#   collect_ro_mounts ~/projects/shop  =>  RO_MOUNTS=(.../shop/.git/hooks:ro .../shop/.git/config:ro .../shop/.sbx-kits:ro)
+#   collect_ro_mounts ~/projects/shop  =>  RO_MOUNTS=(.../hooks:ro .../config:ro .../config.worktree:ro .../commondir:ro .../.sbx-kits:ro)
 collect_ro_mounts() {
   local project="$1"
   RO_MOUNTS=()
@@ -52,14 +53,19 @@ collect_ro_mounts() {
   if [ -f "$project/.git" ]; then
     RO_MOUNTS+=("$project/.git:ro")
   elif [ -d "$project/.git" ]; then
-    RO_MOUNTS+=("$project/.git/hooks:ro" "$project/.git/config:ro")
+    RO_MOUNTS+=(
+      "$project/.git/hooks:ro"
+      "$project/.git/config:ro"
+      "$project/.git/config.worktree:ro"
+      "$project/.git/commondir:ro"
+    )
   fi
   RO_MOUNTS+=("$project/.sbx-kits:ro")
 }
 
-# Checks that a project does not overlap the host install or hold symlinks in protected paths.
-# A symlink inside a read-only mount still resolves to its writable target, so symlinks there
-# are refused.
+# Checks that a project does not overlap the host install, hold symlinks in protected paths, or
+# carry an unexpected .git/commondir redirection. A symlink inside a read-only mount still resolves
+# to its writable target, so symlinks there are refused.
 validate_project_paths() {
   local project="$1" protected path existing=()
   [ -d "$project" ] || { echo "${LAUNCHER:-sbx-up}: not a directory: $project" >&2; exit 1; }
@@ -78,6 +84,12 @@ validate_project_paths() {
       exit 1
     fi
   done
+  if [ -d "$project/.git" ] && [ -e "$project/.git/commondir" ]; then
+    if [ ! -f "$project/.git/commondir" ] || [ "$(cat "$project/.git/commondir")" != "." ]; then
+      echo "${LAUNCHER:-sbx-up}: refusing unexpected $project/.git/commondir (expected '.')" >&2
+      exit 1
+    fi
+  fi
   if [ -f "$project/.git" ]; then existing+=(.git); fi
   for path in "${PROTECTED_PATHS[@]}"; do
     [ ! -e "$project/$path" ] || existing+=("$path")
@@ -90,8 +102,9 @@ validate_project_paths() {
   fi
 }
 
-# Validates protected paths and creates missing .sbx-kits/, .git/hooks/ and .git/config so sbx can
-# mount them read-only (otherwise the sandbox could create them inside the writable workspace).
+# Validates protected paths and creates missing .sbx-kits/, .git/hooks/, .git/config,
+# .git/config.worktree and .git/commondir (containing '.', since an empty commondir fails git)
+# so sbx can mount them read-only and the sandbox cannot create them inside the writable workspace.
 prepare_ro_mounts() {
   local project="$1"
   validate_project_paths "$project"
@@ -99,6 +112,14 @@ prepare_ro_mounts() {
   if [ -d "$project/.git" ]; then
     [ -e "$project/.git/hooks" ] || run mkdir -p "$project/.git/hooks" || exit 1
     [ -e "$project/.git/config" ] || run touch "$project/.git/config" || exit 1
+    [ -e "$project/.git/config.worktree" ] || run touch "$project/.git/config.worktree" || exit 1
+    if [ ! -e "$project/.git/commondir" ]; then
+      if [ -n "$DRY_RUN" ]; then
+        printf 'printf .\\n > %q\n' "$project/.git/commondir"
+      else
+        printf '.\n' > "$project/.git/commondir" || exit 1
+      fi
+    fi
   fi
 }
 
@@ -364,7 +385,8 @@ check_workspace() {
          ($w[($w | length) - ($rec | length):] == $rec) and
          ($w[1:($w | length) - ($rec | length)] | all(
            . == ($p + "/.git:ro") or . == ($p + "/.git/hooks:ro") or
-           . == ($p + "/.git/config:ro") or . == ($p + "/.sbx-kits:ro")
+           . == ($p + "/.git/config:ro") or . == ($p + "/.git/config.worktree:ro") or
+           . == ($p + "/.git/commondir:ro") or . == ($p + "/.sbx-kits:ro")
          ))
        ' <<<"$list" >/dev/null; then
       [ -z "${REBUILD:-}${TRY_ONLY:-}" ] || return 0

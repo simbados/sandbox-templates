@@ -85,10 +85,12 @@
 #   Start? [y/N]
 # A reused sandbox keeps the kits it was created with, so the prompt says so instead of listing them.
 #
-# Project files the host trusts — .git/hooks and .git/config (or .git in a worktree), which git on
-# the host would run or obey, and .sbx-kits/, which the next sandbox is built from — are mounted
-# read-only inside the sandbox while staying writable on the Mac. A project without .sbx-kits/ (or
-# a git repo without .git/hooks/) gets an empty directory first so the sandbox can't create one.
+# Project files the host trusts — .git/hooks, .git/config, .git/config.worktree and
+# .git/commondir (or .git in a worktree), which git on the host would run or obey, and .sbx-kits/,
+# which the next sandbox is built from — are mounted read-only inside the sandbox while staying
+# writable on the Mac. Missing protected paths are created first (.git/commondir with '.') so the
+# sandbox can't create them. Run host git from the main checkout, not inside sandbox-writable
+# subdirectories such as .worktrees/.
 # The scanner in shell-base/skills/ ships inside the base (agent-skill@1), so it changes
 # with a rebuild (-r), like the rest of the kit.
 #
