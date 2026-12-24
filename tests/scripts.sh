@@ -903,11 +903,23 @@ EXISTING='' bin/sbx-up -y claude "$keep" 2>/dev/null
 test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
 # The real archive scripts: save from one home, rebuild, restore into an emptied one; logins stay out.
 agent_home="$tmp/agent-home"
-mkdir -p "$agent_home/.claude/projects/-w" "$agent_home/.codex/sessions/2026" "$agent_home/.gemini/antigravity-cli/conversations"
+mkdir -p "$agent_home/.claude/projects/-w" "$agent_home/.codex/sessions/2026" \
+  "$agent_home/.gemini/antigravity-cli/conversations" "$agent_home/.gemini/antigravity-cli/annotations" \
+  "$agent_home/.gemini/config/projects" "$agent_home/.config/antigravity"
 head -c 20000 /dev/urandom > "$agent_home/.claude/projects/-w/s.jsonl"
 echo codex > "$agent_home/.codex/sessions/2026/r.jsonl"
 echo agy > "$agent_home/.gemini/antigravity-cli/conversations/c.pb"
+echo ann > "$agent_home/.gemini/antigravity-cli/annotations/c.pbtxt"
+echo hist > "$agent_home/.gemini/antigravity-cli/history.jsonl"
+echo db > "$agent_home/.gemini/antigravity-cli/conversation_summaries.db"
+echo wal > "$agent_home/.gemini/antigravity-cli/conversation_summaries.db-wal"
+echo shm > "$agent_home/.gemini/antigravity-cli/conversation_summaries.db-shm"
+echo '{"id":"default-cli-project"}' > "$agent_home/.gemini/config/projects/default-cli-project.json"
 echo secret > "$agent_home/.claude/.credentials.json"; echo secret > "$agent_home/.codex/auth.json"
+echo secret > "$agent_home/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+echo secret > "$agent_home/.config/antigravity/plugin-secrets.json"
+echo cfg > "$agent_home/.gemini/antigravity-cli/settings.json"
+echo cfg > "$agent_home/.gemini/config/config.json"
 cp -R "$agent_home" "$tmp/agent-home.orig"
 : > "$tmp/calls"
 REAL_HOME="$agent_home" bin/sbx-up -y -b claude "$keep" 2>"$tmp/error2"
@@ -919,7 +931,17 @@ REAL_HOME="$agent_home" bash -c 'source lib/sandbox.sh; source <(sed -n "/^resto
 cmp "$agent_home/.claude/projects/-w/s.jsonl" "$tmp/agent-home.orig/.claude/projects/-w/s.jsonl"
 cmp "$agent_home/.codex/sessions/2026/r.jsonl" "$tmp/agent-home.orig/.codex/sessions/2026/r.jsonl"
 cmp "$agent_home/.gemini/antigravity-cli/conversations/c.pb" "$tmp/agent-home.orig/.gemini/antigravity-cli/conversations/c.pb"
+cmp "$agent_home/.gemini/antigravity-cli/annotations/c.pbtxt" "$tmp/agent-home.orig/.gemini/antigravity-cli/annotations/c.pbtxt"
+cmp "$agent_home/.gemini/antigravity-cli/history.jsonl" "$tmp/agent-home.orig/.gemini/antigravity-cli/history.jsonl"
+cmp "$agent_home/.gemini/antigravity-cli/conversation_summaries.db" "$tmp/agent-home.orig/.gemini/antigravity-cli/conversation_summaries.db"
+cmp "$agent_home/.gemini/antigravity-cli/conversation_summaries.db-wal" "$tmp/agent-home.orig/.gemini/antigravity-cli/conversation_summaries.db-wal"
+cmp "$agent_home/.gemini/config/projects/default-cli-project.json" "$tmp/agent-home.orig/.gemini/config/projects/default-cli-project.json"
 test ! -e "$agent_home/.claude/.credentials.json" && test ! -e "$agent_home/.codex/auth.json"
+test ! -e "$agent_home/.gemini/antigravity-cli/antigravity-oauth-token-unified"
+test ! -e "$agent_home/.gemini/antigravity-cli/conversation_summaries.db-shm"
+test ! -e "$agent_home/.gemini/antigravity-cli/settings.json"
+test ! -e "$agent_home/.gemini/config/config.json"
+test ! -e "$agent_home/.config/antigravity/plugin-secrets.json"
 # A restore whose copy was changed on the way is refused inside the sandbox and kept.
 REAL_HOME="$tmp/agent-home.orig" bash -c 'source lib/sandbox.sh; source <(sed -n "/^restore_dir() {/,/^}/p; /^HISTORY_PATHS=/,/^$/p; /^set_aside() {/,/^}/p; /^sha256_hex() {/,/^}/p; /^history_ok() {/,/^}/p; /^save_sandbox() {/,/^}/p; /^port_specs() {/,/^}/p" bin/sbx-up); DRY_RUN=; FORCE=; save_sandbox keep-claude "$1"' _ "$keep" 2>/dev/null
 rfile="$XDG_STATE_HOME/sbx-up/restore/keep-claude/history"
@@ -948,7 +970,8 @@ test ! -e "$XDG_STATE_HOME/sbx-up/restore/keep-claude"
 grep -q 'saved published ports 127.0.0.1:8080:3000/tcp4' "$tmp/error"
 # The history paths go to the sandbox as arguments; logins never.
 grep -q '.claude/projects .claude/history.jsonl' "$tmp/calls"
-if grep -qE 'credentials|auth.json' "$tmp/calls"; then echo "login files copied" >&2; exit 1; fi
+grep -q '.gemini/config/projects' "$tmp/calls"
+if grep -qE 'credentials|auth\.json|oauth|plugin-secrets' "$tmp/calls"; then echo "login files copied" >&2; exit 1; fi
 # -b stops after the restore; nothing saved means no exec -i and no publish.
 : > "$tmp/calls"
 bin/sbx-up -y -b claude "$keep" 2>/dev/null

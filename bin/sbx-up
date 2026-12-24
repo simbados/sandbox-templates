@@ -752,10 +752,16 @@ restore_dir() {
 
 # The agents' conversations, relative to the agent's home: what `claude --continue`,
 # `codex resume --last` and `agy --continue` read. Logins, keys and settings are left out on purpose.
+# For agy's SQLite WAL store, -wal is saved alongside .db so uncheckpointed summaries survive
+# rebuilds and -shm is omitted so SQLite rebuilds it cleanly on open; if a live save ever catches
+# a checkpoint between .db and -wal, agy rebuilds the summaries store from conversations/.
 HISTORY_PATHS=(.claude/projects .claude/history.jsonl .claude/file-history .claude/todos
   .codex/sessions .codex/history.jsonl
   .gemini/antigravity-cli/conversations .gemini/antigravity-cli/brain
-  .gemini/antigravity-cli/conversation_summaries.db)
+  .gemini/antigravity-cli/annotations .gemini/antigravity-cli/history.jsonl
+  .gemini/antigravity-cli/conversation_summaries.db
+  .gemini/antigravity-cli/conversation_summaries.db-wal
+  .gemini/config/projects)
 
 # Turns `sbx port ls --json` into publish specs ([[HOST_IP:]HOST_PORT:]SANDBOX_PORT/PROTO), one line
 # per entry, in order; "-" for an entry that can't be published again exactly as it was. Fails
