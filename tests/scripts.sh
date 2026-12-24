@@ -1179,13 +1179,18 @@ git -c user.name=test -c user.email=test@example.invalid commit -qm tool
 cat > "$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$2" in
-  */git/ref/*) exit 1 ;;
-  */git/commits/*) echo tree ;;
+  */git/ref/*) echo "${TIP:-}"; exit ;;
+  */git/commits/*) echo tree; exit ;;
+  */git/*) echo "$*" >> "$HOME/writes" ;;
+  *) echo "${DEFAULT_BRANCH:-main}"; exit ;;
+esac
+case "$2" in
+
   */git/blobs) cat >/dev/null; echo blob ;;
   */git/trees) cat > "$HOME/tree"; echo tree ;;
   */git/commits) cat >/dev/null; echo '{"sha":"new","verification":{"verified":true}}' ;;
-  */git/refs) exit 0 ;;
-  *) echo main ;;
+  */git/refs|*/git/refs/*) exit 0 ;;
+  *) exit 2 ;;
 esac
 STUB
 cd sub
@@ -1193,6 +1198,61 @@ GIT_ALLOW_PROTOCOL=file bash "$root/personal/config/git/gh-push-verified" --base
 jq -e '.tree[0].mode == "100755" and .tree[0].path == "sub/tool"' "$tmp/tree" >/dev/null
 grep -q 'did not sync' "$tmp/output"
 if grep -q 'git reset' "$tmp/output"; then fail; fi
+
+# Existing branches have their remote objects locally. Keep fetch offline.
+(
+  export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_GLOBAL="$tmp/push-global"
+  git() {
+    if [ "$1" = fetch ]; then return 0; fi
+    command git "$@"
+  }
+  export -f git
+  export TIP
+  TIP=$(git rev-parse HEAD~1)
+  git update-ref refs/remotes/origin/main "$TIP"
+  check_push() {
+    local expected=$1 rc=0
+    shift
+    : > "$tmp/writes"
+    bash "$root/personal/config/git/gh-push-verified" "$@" > "$tmp/output" 2>&1 || rc=$?
+    if [ "$expected" = refused ]; then
+      test "$rc" = 1
+      test ! -s "$tmp/writes"
+      grep -q 'refusing' "$tmp/output"
+    else
+      test "$rc" = 0
+      grep -q "/git/refs/heads/$expected$" "$tmp/writes"
+    fi
+  }
+  check_push 'feature -X PATCH -f sha=new -F force=false'
+  check_push 'feature -X PATCH -f sha=new -F force=true' -f
+  git branch -m main
+  key=verifiedpush.allowDefaultBranch
+  check_push refused
+  git config --global "$key" true
+  check_push refused
+  git config --global --unset "$key"
+  check_push refused --branch master
+  DEFAULT_BRANCH=production check_push refused --branch production
+  git config --local "$key" true
+  check_push 'main -X PATCH -f sha=new -F force=false'
+  check_push refused -f
+  check_push refused --force --branch master
+  DEFAULT_BRANCH=production check_push refused --force --branch production
+  TIP=$(git -c user.name=test -c user.email=test@example.invalid commit-tree HEAD^{tree} -p "$TIP" -m remote)
+  : > "$tmp/writes"
+  rc=0
+  bash "$root/personal/config/git/gh-push-verified" > "$tmp/output" 2>&1 || rc=$?
+  test "$rc" = 1
+  test ! -s "$tmp/writes"
+  grep -q 'commits not in local HEAD' "$tmp/output"
+  if grep -q 'pass -f' "$tmp/output"; then fail; fi
+  rc=0
+  bash "$root/personal/config/git/gh-push-verified" --branch feature > "$tmp/output" 2>&1 || rc=$?
+  test "$rc" = 1
+  test ! -s "$tmp/writes"
+  grep -q 'pass -f' "$tmp/output"
+)
 
 # A dummy bearer value must arrive only on stdin.
 curl() {

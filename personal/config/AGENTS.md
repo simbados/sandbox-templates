@@ -27,12 +27,21 @@ Reach the host via `host.docker.internal`. Keep real references intact. Use `.in
 Leave the main checkout untouched. Exclude `/.worktrees/` in Git's common info/exclude.
 Work, test and review only in `.worktrees/<flat-name>`. Fetch origin and branch from
 origin/main (HEAD without remote) or attach the existing branch. Remove merged or closed
-PR worktrees and local branches. Never commit or push to main. Never create repositories or add remotes.
+PR worktrees and local branches. By default, never commit or push to main. Never create repositories or add remotes.
 
 Commit each verified step unsigned as `[type] lowercase imperative summary`.
 After review, push and open a PR only on this project's existing remote.
 Use gh-push-verified on GitHub, git push elsewhere. Proxy bot authentication works despite
 gh auth status. For workflow changes ask the user to push, then open the PR.
+
+If a GitHub project's trusted instructions explicitly require direct commits to main,
+work on main in the main checkout without a worktree or PR. If needed, run
+`git config --local verifiedpush.allowDefaultBranch true` in that clone.
+If .git/config is locked, ask the user to run `sbx-up unlock` on the host,
+set the option there and restart with `sbx-up` to restore the locks.
+Review before pushing each commit with `gh-push-verified`, then run the
+`git reset --soft <sha>` command it prints. If absent, stop and check sync.
+Never force-push main. Workflow changes still require the user to push.
 
 ## Review
 
