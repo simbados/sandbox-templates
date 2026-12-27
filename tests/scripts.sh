@@ -82,7 +82,8 @@ cat > "$tmp/bin/sbx" <<'STUB'
 # EXISTING="name=workspace": the one sandbox sbx ls reports (an empty workspace: none known).
 # LS_JSON: raw output instead. LS_LATER: raw output from the second ls on.
 if [[ $1 == ls ]]; then
-  n=$(($(cat "$HOME/ls-count" 2>/dev/null || echo 0) + 1)); echo "$n" > "$HOME/ls-count"
+  # One line per call: rebuild-open runs several at once, and a counter rewritten by two gets mixed up.
+  echo x >> "$HOME/ls-count"; n=$(wc -l < "$HOME/ls-count")
   # LS_TRIED: raw output once a test sandbox was created; LS_SAVED: once conversations were read.
   if [[ -n ${LS_TRIED:-} ]] && grep -q '^create --name try--' "$HOME/calls"; then
     echo "$LS_TRIED"
@@ -1393,6 +1394,8 @@ time.sleep(30)' "$tmp/sig-ready" & pid=$!
   bash -c 'kill() { [ "$1" != -0 ]; }; source bin/sbx-up -y reopen' 2>"$tmp/notices"
   test "$(grep -c '^send ' "$tmp/sent")" -eq 5
   test -d "$tmp/rehab-app/.sbx-kits"
+  # From here on a failure also shows what sbx-up said.
+  trap 'rc=$?; echo "FAILED at ${BASH_SOURCE[0]:-$0}:${LINENO} (exit $rc): $BASH_COMMAND" >&2; cat "$tmp/notices" >&2' ERR
   # One new build fails: its sandbox and tabs stay, the others are rebuilt. The fake kill logs.
   open() { : > "$tmp/calls"; : > "$tmp/sent"; : > "$tmp/killed"
     bash -c 'kill() { echo "$*" >> "$HOME/killed"; [ "$1" != -0 ]; }; source bin/sbx-up -y "$@" rebuild-open' _ "$@" 2>"$tmp/notices"; }
