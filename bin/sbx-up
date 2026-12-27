@@ -83,6 +83,7 @@
 #            sbx/claude-mixin:2.1.330@sha256:ae80...
 #            ~/projects/sandbox-templates/personal
 #            ~/projects/shop/.sbx-kits/project
+#   cache    off                           (with .sbx-kits/no-cache)
 #   locks    .git/hooks .git/config .sbx-kits
 #   Start? [y/N]
 # A reused sandbox keeps the kits it was created with, so the prompt says so instead of listing them.
@@ -155,6 +156,11 @@
 # Project mixins: every .sbx-kits/<name>/ directory that holds <name>.yaml is added with --kit, in
 # alphabetical order. See project-template/ for a starting point; `sbx-up kit` copies it and
 # leaves mixins the project already has alone.
+#
+# File cache: with a file .sbx-kits/no-cache (its content doesn't matter), sbx-up sets
+# DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE=0, so the sandbox sees files that something else (the Mac,
+# another sandbox) writes while it runs. File access gets slower. sbx applies it when it creates a
+# sandbox: after adding or removing the file, rebuild with -r. Not for sealed.
 #
 # Example: in ~/projects/shop with .sbx-kits/project/project.yaml, `sbx-up claude` runs
 #   sbx run --name shop-claude -- -lc 'claude --permission-mode auto'      (if shop-claude exists)
@@ -1238,6 +1244,9 @@ else
   [ -d "$PROJECT" ] || { echo "sbx-up: not a directory: $PROJECT" >&2; exit 1; }
   PROJECT="$(cd -P "$PROJECT" && pwd)"
   NAME="$(sandbox_name "$PROJECT" "$FLAVOR")"
+  # .sbx-kits/no-cache: the sandbox must see files that something else writes while it runs.
+  # Through run, so -n prints it too.
+  if [ -f "$PROJECT/.sbx-kits/no-cache" ]; then run export DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE=0; fi
 fi
 
 ARGS=()

@@ -175,6 +175,11 @@ confirm() {
         else printf '         %s\n' "$(tilde "$item")"; fi
       done
     fi
+    # sbx fixes the cache mode when it creates a sandbox, so a reused one may still have it on.
+    if [ "${DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE:-}" = 0 ]; then
+      if [ -n "$REUSE" ]; then printf 'cache    as created (%s -r to turn it off)\n' "${LAUNCHER:-sbx-up}"
+      else printf 'cache    off\n'; fi
+    fi
     if [ -z "$SEALED" ]; then
       locks="$(lock_list "$PROJECT")"
       [ -z "$locks" ] || printf 'locks    %s\n' "$locks"

@@ -123,6 +123,10 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
   Run host `git` from the main checkout rather than inside sandbox-writable subdirectories like
   `.worktrees/`. `sbx-up unlock` before `git push -u` or editing a mixin, ideally with the sandbox
   stopped: until the next start, a running sandbox can change them too.
+- **Sandbox shows stale files?** If something else (the Mac, another sandbox) writes project files
+  while the sandbox runs, turn off its file cache: `sbx-up unlock`, `touch .sbx-kits/no-cache`, then
+  `sbx-up -r <flavor>`. File access gets slower. The setting is fixed when a sandbox is created, so
+  removing the file needs a rebuild too.
 - **Names** come from the folder name: `/a/shop` and `/b/shop` both map to `shop-<flavor>`, and
   `sbx-up` refuses the second. Give projects distinct folder names.
 - **Saved state** is in `~/.local/state/sbx-up/` (mounts, add-ons, restore).
