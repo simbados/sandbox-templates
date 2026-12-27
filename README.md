@@ -4,6 +4,88 @@ Docker Sandboxes (`sbx`) bases for a shell and coding agents (Claude Code, Antig
 `sbx-up`, which builds a project's sandbox from them. Run it on the Mac, in a project folder.
 Full details: `sbx-up -h`.
 
+## Architecture
+
+`sbx-up` runs on the Mac host, reads host-only config and kits, locks host-trusted project files
+with `chflags uchg`, and manages the `sbx` lifecycle (pre-flight test build, conversation/port
+carryover, and host-side proxy secrets). `sbx-work` shares `lib/sandbox.sh`, `shell-base/`, and
+`agents/*.ref`, but skips personal/host configs and saved state.
+
+```mermaid
+flowchart TB
+  subgraph ENTRY ["1. Entry points (Mac terminal)"]
+    direction LR
+    FISH["Fish shortcuts<br/>~/.config/fish/config.fish<br/>sa · sr · sup → sbx-up<br/>se · spp · snet → sbx directly"]
+    REX["Rex workspaces<br/>~/.config/rex/init.lua + workspaces.lua<br/>~/.config/fish/functions/rr.fish (rr / rr open)"]
+    CLI["sbx-up CLI<br/>~/.local/bin/sbx-up<br/>symlink to current release"]
+    FISH -->|"sa · sr · sup"| CLI
+    REX --> CLI
+  end
+
+  subgraph HOST ["2. Host-only files (never mounted into sandboxes)"]
+    direction LR
+    RELEASE["Installed release<br/>~/.local/share/sbx-templates/current/<br/>shell-base · agents/*.ref · personal · addons<br/>updated from source/ via install-host.py"]
+    CFG["Host config<br/>~/.config/sbx-up/<br/>addons · projects/FOLDER<br/>names only, no secret values"]
+    STATE["Saved state<br/>~/.local/state/sbx-up/<br/>mounts/ · addons/ · restore/<br/>0700 rebuild backups (history + ports)"]
+  end
+
+  subgraph CORE ["3. What sbx-up does (bin/sbx-up + lib/sandbox.sh)"]
+    direction LR
+    S1["1. Confirm, verify, lock<br/>resolve kits, mounts, project file<br/>check secrets readable (create / rebuild)<br/>chflags uchg on .git/* + .sbx-kits/"]
+    S2["2. Safe rebuild (-r / sr / rr)<br/>test build as try--*<br/>save conversations + ports<br/>sbx rm -f old sandbox"]
+    S3["3. Create new sandbox<br/>register proxy secret commands<br/>sbx create / sbx run with kits"]
+    S4["4. Restore and attach<br/>unpack history · publish ports<br/>attach shell or agent (reuse skips 2-3)"]
+    S1 --> S2 --> S3 --> S4
+  end
+
+  subgraph BOUNDARY ["4. Mac host boundary (mounts, Keychain, sbx host proxy)"]
+    direction LR
+    PROJ["Project folder (~/projects/FOLDER/)<br/>locked read-only: .git/hooks, config,<br/>config.worktree, commondir, .sbx-kits/<br/>writable: code, .worktrees/<br/>sealed uses ~/.cache/sbx-up/sealed-* (-k keeps)"]
+    KEYCHAIN["macOS Keychain + sbx-gh-token<br/>API secrets + GitHub App key<br/>mints 1h repo-scoped tokens on host"]
+    PROXY["Host-side sbx proxy<br/>network allowlist · localhost ports<br/>injects real secrets on outbound requests"]
+    KEYCHAIN -.->|"live header / token injection"| PROXY
+  end
+
+  subgraph SBX ["5. Docker Sandbox (sbx VM)"]
+    direction LR
+    MNT["Mounted workspaces<br/>project (rw; locked paths immutable)<br/>optional -m mounts (ro / rw)"]
+    VM["Assembled container<br/>shell-base + agents + personal<br/>+ addons + project .sbx-kits<br/>restored conversations (never logins)<br/>secret placeholders only"]
+  end
+
+  CLI --> S1
+  RELEASE -->|"kits + session.env"| S1
+  CFG -->|"add-ons, ports, secret names"| S1
+  STATE <-->|"mounts, addons, rebuild backup"| S2
+
+  S1 -->|"chflags uchg + read .sbx-kits/"| PROJ
+  S1 -.->|"verify readable"| KEYCHAIN
+  S3 -->|"sbx secret set"| PROXY
+  S4 -->|"sbx port publish"| PROXY
+  S3 -->|"sbx create / run"| VM
+  S4 -->|"restore history + attach"| VM
+
+  PROJ -.->|"mounted (locked paths ro)"| MNT
+  PROXY -.->|"filtered egress + ports"| VM
+
+  style SBX stroke-dasharray: 5 5
+```
+
+### Where configs and state live
+
+| Location | What it holds | Sandbox access |
+|---|---|---|
+| `~/.local/share/sbx-templates/source` | Host-only Git clone used to review and install updates | Never mounted |
+| `~/.local/share/sbx-templates/current/` | Active release (`bin/`, `lib/`, `shell-base/`, `agents/`, `personal/`, `addons/`, `host/`) | Built into kits; path never mounted |
+| `~/.local/bin/` | Symlinks to `sbx-up`, `sbx-work`, `sbx-gh-token` in `current/bin/` | Never mounted |
+| `~/.config/sbx-up/addons` | Default add-on names per project or `*` (bare names, e.g. `brain`) | Never mounted |
+| `~/.config/sbx-up/projects/<folder>` | Per-project `path`, `port`, `github`, and `secret` names (no values) | Never mounted |
+| `~/.config/fish/` & `~/.config/rex/` | Fish shortcuts (`config.fish`), `rr.fish`, Rex `init.lua` and `workspaces.lua` | Never mounted |
+| `~/.local/state/sbx-up/` | Recorded `mounts/`, `addons/`, and `0700` rebuild `restore/` backups (conversations + ports) | Never mounted |
+| `~/.cache/sbx-up/sealed-*` | Throwaway workspaces for `sbx-up sealed` (kept across sessions and rebuilds with `-k`) | Mounted (`rw`) in sealed sandboxes only |
+| macOS Keychain | API secret values and GitHub App credentials (`sbx-gh-app-id`, `sbx-gh-app-key`) | Never mounted; `sbx` proxy injects real values on the host |
+| `<project>/.sbx-kits/` | Project mixins (`<name>/<name>.yaml`) and optional `no-cache` marker | Mounted read-only (`chflags uchg`) |
+| `<project>/.git/{hooks,config,config.worktree,commondir}` | Host-trusted Git hooks and config (or `.git` file in linked worktrees) | Mounted read-only (`chflags uchg`) |
+
 ## Work sandboxes
 
 The [Mac installation](#mac-installation) includes `sbx-work`. For work only, export from a trusted host-only clone instead.
