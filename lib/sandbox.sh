@@ -150,7 +150,7 @@ lock_list() {
 # Shows what is about to start and asks on the terminal; exits unless the answer is y or yes.
 # Skipped with -y and for -n. Reads globals NAME, PROJECT, REPO, KITS, REUSE, EXISTS, SEALED.
 confirm() {
-  local action="create" first=1 item answer locks extra
+  local action="create" first=1 item answer locks extra host header env
   if [ -n "$REUSE" ]; then
     action="reuse"
   elif [ -n "$EXISTS" ]; then
@@ -179,6 +179,17 @@ confirm() {
     if [ "${DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE:-}" = 0 ]; then
       if [ -n "$REUSE" ]; then printf 'cache    as created (%s -r to turn it off)\n' "${LAUNCHER:-sbx-up}"
       else printf 'cache    off\n'; fi
+    fi
+    # From sbx-up's project file; a reused sandbox keeps what it has.
+    if [ -z "$REUSE" ]; then
+      first="secrets "
+      [ -z "${PROJECT_GITHUB:-}" ] || { printf '%s github %s\n' "$first" "$PROJECT_GITHUB"; first="        "; }
+      for item in ${PROJECT_SECRETS[@]+"${PROJECT_SECRETS[@]}"}; do
+        read -r host header env item <<<"$item"
+        printf '%s %s for %s (Keychain item %s)\n' "$first" "$env" "$host" "$item"; first="        "
+      done
+      first="ports   "
+      for item in ${PROJECT_PORTS[@]+"${PROJECT_PORTS[@]}"}; do printf '%s %s\n' "$first" "$item"; first="        "; done
     fi
     if [ -z "$SEALED" ]; then
       locks="$(lock_list "$PROJECT")"

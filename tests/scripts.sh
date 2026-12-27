@@ -112,9 +112,18 @@ else
   if [[ $1 == create && -n ${INTERRUPT:-} ]]; then exit 130; fi
   if [[ $1 == create && -n ${FAIL_CREATE:-} && $* =~ --name\ ($FAIL_CREATE)\  ]]; then exit 1; fi
   case "$1 $2" in
-    "port ls") echo "${PORTS_JSON:-[]}" ;;
+    # OTHER_PORTS="name=json": what port ls prints for that sandbox.
+    "port ls") if [[ -n ${OTHER_PORTS:-} && $3 == "${OTHER_PORTS%%=*}" ]]; then echo "${OTHER_PORTS#*=}"
+      else echo "${PORTS_JSON:-[]}"; fi ;;
+    "port publish") [[ -z ${FAIL_PUBLISH:-} || $4 != "$FAIL_PUBLISH" ]] || exit 1 ;;
+    # SECRETS_JSON: what secret ls prints. FAIL_SECRET: storing that service or variable fails.
+    "secret ls") if [[ -n ${SECRETS_JSON+x} ]]; then echo "$SECRETS_JSON"; else echo '{"secrets":[],"custom_secrets":[]}'; fi ;;
+    "secret set"*)
+      echo 'WARN: no such sandbox yet' >&2
+      if [[ -n ${FAIL_SECRET:-} && " $* " == *" $FAIL_SECRET "* ]]; then echo 'store failed' >&2; exit 1; fi ;;
     "exec "*)
       [[ -z ${FAIL_EXEC:-} ]] || exit 1
+      [[ ${*: -1} != true ]] || exit 0  # only starts the sandbox
       # REAL_HOME: run the sh -c script for real, with REAL_HOME as the agent's home.
       if [[ -n ${REAL_HOME:-} ]]; then
         while [[ $1 != sh ]]; do shift; done
@@ -832,6 +841,7 @@ PORTS_JSON='[{"host_ip":"127.0.0.1","host_port":8080,"sandbox_port":3000,"protoc
   bin/sbx-up -y -r claude "$keep" 2>"$tmp/error"
 test "$(calls)" = "create --name try--keep-claude --kit
 rm -f try--keep-claude
+exec --no-progress -u 1000
 port ls keep-claude --json
 exec --no-progress -u 1000
 rm -f keep-claude
@@ -854,13 +864,13 @@ test "$(calls | tail -n 1)" = 'rm -f try--keep-claude'
 : > "$tmp/calls"
 if FAIL_RM='try--.*' bin/sbx-up -y -r claude "$keep" 2>"$tmp/error2"; then echo "rebuilt next to a leftover test" >&2; exit 1; fi
 grep -q "test sandbox can't be removed.*sbx rm -f try--[0-9a-f]*-keep-claude" "$tmp/error2"
-if grep -q ' keep-claude' "$tmp/calls"; then echo "touched next to a leftover test" >&2; exit 1; fi
+if grep -v '^secret ls ' "$tmp/calls" | grep -q ' keep-claude'; then echo "touched next to a leftover test" >&2; exit 1; fi
 # Ctrl-C during the test is passed on, so rr stops instead of rebuilding the next project.
 : > "$tmp/calls"; rc=0
 INTERRUPT=1 bin/sbx-up -y -b claude "$keep" 2>"$tmp/error2" || rc=$?
 test "$rc" -eq 130
 grep -q 'interrupted, nothing removed' "$tmp/error2"
-if grep -q ' keep-claude' "$tmp/calls"; then echo "touched after an interrupt" >&2; exit 1; fi
+if grep -v '^secret ls ' "$tmp/calls" | grep -q ' keep-claude'; then echo "touched after an interrupt" >&2; exit 1; fi
 # The sandbox is replaced or removed during the test, or while its conversations are saved: hands off.
 for later in LS_TRIED='[{"name":"keep-claude","workspaces":["/elsewhere"]}]' LS_TRIED='[]' \
     LS_SAVED='[{"name":"keep-claude","workspaces":["/elsewhere"]}]'; do
@@ -892,7 +902,7 @@ done
 # -t only tests, -T skips the test.
 : > "$tmp/calls"
 bin/sbx-up -y -t claude "$keep" 2>/dev/null
-if grep -q ' keep-claude' "$tmp/calls"; then echo "-t touched the sandbox" >&2; exit 1; fi
+if grep -v '^secret ls ' "$tmp/calls" | grep -q ' keep-claude'; then echo "-t touched the sandbox" >&2; exit 1; fi
 bin/sbx-up -y -T -b claude "$keep" 2>/dev/null
 test "$(grep -c '^create --name try--' "$tmp/calls")" -eq 1
 # If the real build still fails, a sandbox sbx still lists is named, not removed, and the next
@@ -1062,6 +1072,247 @@ if grep -qE '^(port|exec)' "$tmp/calls"; then echo "sealed saved state" >&2; exi
 test ! -e "$sdir" && ls -d "$sdir".* >/dev/null
 rm -rf "$sdir".*
 unset EXISTING
+# The project file on the host: ports and secrets for every sandbox of the project it names.
+(
+  mkdir -p "$tmp"/{filed,other/filed,rr-filed} "$tmp/.local/bin" "$XDG_CONFIG_HOME/sbx-up/projects"
+  filed=$(cd -P "$tmp/filed" && pwd)
+  file="$XDG_CONFIG_HOME/sbx-up/projects/filed"
+  # Values the helpers print: they may never show up in any output or argument.
+  cat > "$tmp/.local/bin/sbx-gh-token" <<'STUB'
+#!/usr/bin/env bash
+echo "gh $*" >> "$HOME/resolved"
+[[ -z ${NO_TOKEN:-} ]] || exit 1
+echo VALUE-of-the-token
+STUB
+  cat > "$tmp/bin/security" <<'STUB'
+#!/usr/bin/env bash
+echo "security $*" >> "$HOME/resolved"
+[[ $3 != "${NO_ITEM:-}" ]] || exit 44
+[[ $3 != "${SHORT_ITEM:-}" ]] || { echo VALUE-7; exit; }
+echo "VALUE-of-$3"
+STUB
+  chmod +x "$tmp/.local/bin/sbx-gh-token" "$tmp/bin/security"
+  good() { printf '%s\n' '# comment' '' "path $filed" 'port 127.0.0.1:8000:8000' 'github me/shop' \
+    '  secret api.example.com X-Api-Key API_KEY shop-api-key' 'port 0.0.0.0:9000:9001/udp' > "$file"; }
+  # What sbx-up did, without the kits: secret, port, create, run, rm and exec calls in order.
+  did() { sed 's/try--[0-9a-f]*-/try--/; s/ --kit .*//; s/ -- .*//; s/^\(exec .*\) sh -c.*/\1 save/' "$tmp/calls" |
+    grep -E '^(secret|port|create|run|rm|exec) '; }
+  up() { : > "$tmp/calls"; : > "$tmp/resolved"; bin/sbx-up -y "$@" > "$tmp/out" 2>"$tmp/error"; }
+  no_values() { if grep -l VALUE "$tmp/out" "$tmp/error" "$tmp/calls"; then fail "printed a value"; fi; }
+  untouched() { if grep -qE '^(rm|create|run|exec|port|secret set)' "$tmp/calls"; then cat "$tmp/calls"; fail "touched"; fi; }
+  gh_set="secret set github --sandbox filed-claude -f --command $tmp/.local/bin/sbx-gh-token me/shop --refresh 50m"
+  key_set='secret set-custom --sandbox filed-claude --host api.example.com --header X-Api-Key --env API_KEY --command /usr/bin/security find-generic-password -s shop-api-key -w'
+  old='{"secrets":[{"scope":"filed-claude","type":"service","name":"github","secret":"(stored)"},{"scope":"(global)","type":"service","name":"anthropic"}],
+    "custom_secrets":[{"scope":"filed-claude","targets":["api.example.com"],"env":"API_KEY","placeholder":"sbx-cs-1"},{"scope":"global","targets":["x.example.com"],"env":"X"}]}'
+  # First creation: secrets before the create, then the ports, then attach.
+  good
+  up claude "$filed"
+  diff <(did) - <<EXPECTED
+$gh_set
+$key_set
+create --name filed-claude
+port publish filed-claude 127.0.0.1:8000:8000/tcp4
+port publish filed-claude 0.0.0.0:9000:9001/udp4
+run --name filed-claude
+EXPECTED
+  no_values
+  if grep -q WARN "$tmp/error"; then fail; fi
+  # Any flavor. Only secrets, no ports.
+  sed -i.bak '/^port/d' "$file"; rm "$file.bak"
+  up all "$filed"
+  test "$(did | cut -d' ' -f1-5)" = "secret set github --sandbox filed-all
+secret set-custom --sandbox filed-all --host
+create --name filed-all
+run --name filed-all"
+  good
+  # Rebuild: no secrets or ports for try--, saved ports the file has aren't published twice.
+  export EXISTING="filed-claude=$filed" SECRETS_JSON="$old"
+  PORTS_JSON='[{"host_ip":"127.0.0.1","host_port":8000,"sandbox_port":3000,"protocol":"tcp4"},{"host_ip":"127.0.0.1","host_port":5173,"sandbox_port":5173,"protocol":"tcp4"},{"host_ip":"127.0.0.1","host_port":9000,"sandbox_port":9001,"protocol":"udp"}]' \
+    up -r claude "$filed"
+  diff <(did) - <<EXPECTED
+secret ls --sandbox filed-claude --json
+create --name try--filed-claude
+rm -f try--filed-claude
+exec --no-progress -u 1000 filed-claude true
+port ls filed-claude --json
+exec --no-progress -u 1000 filed-claude save
+secret ls --sandbox filed-claude --json
+rm -f filed-claude
+$gh_set
+$key_set
+create --name filed-claude
+port publish filed-claude 127.0.0.1:8000:8000/tcp4
+port publish filed-claude 0.0.0.0:9000:9001/udp4
+port publish filed-claude 127.0.0.1:5173:5173/tcp4
+run --name filed-claude
+EXPECTED
+  no_values
+  # Reuse changes nothing.
+  up claude "$filed"
+  test "$(did)" = 'run --name filed-claude'
+  test ! -s "$tmp/resolved"
+  # -n shows it all and runs none of it.
+  up -n -r claude "$filed"
+  test ! -s "$tmp/calls" && test ! -s "$tmp/resolved"
+  for want in '/sbx-gh-token me/shop >/dev/null' 'security find-generic-password -s shop-api-key -w >/dev/null' \
+      'sbx secret ls --sandbox filed-claude' 'sbx secret set github --sandbox filed-claude' 'sbx secret set-custom --sandbox filed-claude' \
+      'sbx exec --no-progress -u 1000 filed-claude true' 'sbx port publish filed-claude 127.0.0.1:8000:8000/tcp4'; do
+    grep -qF -- "$want" "$tmp/out" || fail "-n lacks $want"
+  done
+  # A secret that can't be read stops before anything, the test build included. So does -t.
+  for bad in NO_ITEM=shop-api-key SHORT_ITEM=shop-api-key NO_TOKEN=1; do
+    for flag in -r -t; do
+      : > "$tmp/calls"
+      if env "$bad" bin/sbx-up -y $flag claude "$filed" > "$tmp/out" 2>"$tmp/error"; then fail "went on despite $bad"; fi
+      grep -qE 'Keychain item shop-api-key|no GitHub token for me/shop' "$tmp/error"
+      untouched; no_values
+    done
+  done
+  # The old sandbox has secrets the file lacks (or sbx can't list them): named, nothing removed.
+  extra() { SECRETS_JSON="$1"; if up -r claude "$filed"; then fail "removed despite $1"; fi; untouched; grep -qF -- "$2" "$tmp/error"; }
+  extra '{"secrets":[{"scope":"filed-claude","type":"service","name":"openai"}],"custom_secrets":null}' 'service openai'
+  extra '{"secrets":[{"scope":"filed-claude","type":"registry","name":"github"}]}' 'registry github'
+  extra '{"custom_secrets":[{"scope":"filed-claude","targets":["b.example.com"],"env":"API_KEY"}]}' 'custom API_KEY for b.example.com'
+  extra '{"custom_secrets":[{"scope":"filed-claude","targets":["api.example.com","b.example.com"],"env":"API_KEY"}]}' 'custom API_KEY for api.example.com, b.example.com'
+  for bad in '' '[]' '{}' 'oops' '{"secrets":{"a":1}}'; do extra "$bad" 'cannot read its secrets'; done
+  SECRETS_JSON="$old"
+  sed -i.bak '/^github/d' "$file"; rm "$file.bak"
+  extra "$old" 'service github'
+  # Also without a file.
+  rm "$file"
+  extra "$old" 'custom API_KEY for api.example.com'
+  good
+  # Storing a secret fails after the removal: no sandbox without it, conversations kept.
+  SECRETS_JSON="$old"
+  if HISTORY=aGk= FAIL_SECRET=API_KEY up -r claude "$filed"; then fail; fi
+  grep -q 'store failed' "$tmp/error"; grep -q 'cannot store the secret API_KEY' "$tmp/error"
+  if did | grep -q '^create --name filed-claude'; then fail; fi
+  test -s "$XDG_STATE_HOME/sbx-up/restore/filed-claude/history"
+  rm -rf "$XDG_STATE_HOME/sbx-up/restore/filed-claude"
+  # Not created: its secrets go, so no other project with this folder name gets them.
+  unset EXISTING
+  mine='{"custom_secrets":[{"scope":"filed-claude","targets":["api.example.com"],"env":"API_KEY","placeholder":"sbx-cs-1"},{"scope":"global","targets":["x"],"env":"X","placeholder":"sbx-cs-2"}]}'
+  for bad in FAIL_CREATE=filed-claude INTERRUPT=1 FAIL_SECRET=API_KEY; do
+    : > "$tmp/calls"
+    if env "$bad" SECRETS_JSON="$mine" bin/sbx-up -y claude "$filed" > "$tmp/out" 2>"$tmp/error"; then fail; fi
+    test "$(did | grep '^secret rm')" = 'secret rm github --sandbox filed-claude -f
+secret rm --placeholder sbx-cs-1 --sandbox filed-claude -f'
+    grep -q 'may still have secrets' "$tmp/error"  # the fake listing still shows it
+    if did | grep -q '^run'; then fail; fi
+  done
+  if SECRETS_JSON='{"secrets":[]}' FAIL_CREATE=filed-claude up claude "$filed"; then fail; fi
+  if grep -q 'may still have secrets' "$tmp/error"; then fail; fi
+  # A half-built one that sbx lists keeps them. A created one too.
+  : > "$tmp/ls-count"
+  if LS_LATER="$(jq -nc --arg w "$filed" '[{name:"filed-claude",workspaces:[$w]}]')" FAIL_CREATE=filed-claude \
+    up claude "$filed"; then fail; fi
+  if did | grep -q '^secret rm'; then fail; fi
+  up claude "$filed"
+  if did | grep -q '^secret rm'; then fail; fi
+  # Another sandbox of the project has the port, or publishing fails: a warning, the rest goes on.
+  unset EXISTING SECRETS_JSON
+  LS_JSON="$(jq -nc --arg w "$filed" '[{name:"filed-all",workspaces:[$w]},{name:"try--1-filed-all",workspaces:[$w]},{name:"else-all",workspaces:["/else"]}]')" \
+    OTHER_PORTS='filed-all=[{"host_ip":"0.0.0.0","host_port":8000,"sandbox_port":1,"protocol":"tcp"}]' up -b claude "$filed"
+  grep -q '8000:8000/tcp4 is not published, filed-all already uses it' "$tmp/error"
+  test "$(did | grep '^port')" = 'port ls filed-all --json
+port publish filed-claude 0.0.0.0:9000:9001/udp4'
+  FAIL_PUBLISH=127.0.0.1:8000:8000/tcp4 up claude "$filed"
+  grep -q 'cannot publish port 127.0.0.1:8000:8000/tcp4, going on' "$tmp/error"
+  did | tail -n 2 | diff - <(printf '%s\n' 'port publish filed-claude 0.0.0.0:9000:9001/udp4' 'run --name filed-claude')
+  # Another project with the same folder name, and sealed sandboxes, get nothing.
+  up claude "$(cd -P "$tmp/other/filed" && pwd)"
+  test "$(did)" = 'run --name filed-claude'; grep -q "ignoring $file" "$tmp/error"
+  mkdir -p "$XDG_CACHE_HOME/sbx-up/sealed-claude"
+  sed "s|^path .*|path $XDG_CACHE_HOME/sbx-up/sealed-claude|" "$file" > "$XDG_CONFIG_HOME/sbx-up/projects/sealed-claude"
+  up sealed claude
+  if did | grep -qE '^(secret|port)'; then fail; fi
+  rm "$XDG_CONFIG_HOME/sbx-up/projects/sealed-claude"
+  # Strict: an unknown or malformed line stops, and the message doesn't repeat it.
+  while IFS= read -r line; do
+    good; printf '%s\n' "$line" >> "$file"
+    if up claude "$filed"; then fail "accepted: $line"; fi
+    untouched; test ! -s "$tmp/resolved"
+    grep -q 'line 8: ' "$tmp/error" || fail "no line number for: $line"
+    if [ -n "${line#* }" ] && grep -qF -- "$line" "$tmp/error"; then fail "repeated: $line"; fi
+  done <<'BAD'
+token VALUE-of-something
+path /elsewhere
+github me/other
+port 8000:8000
+port 127.0.0.1:8000:8001
+port 127.0.0.1:0:80
+port 127.0.0.1:8001:80/udp/tcp
+port 127.0.0.1:8001:80/sctp
+port 127.0.0.1:70000:80
+port 999.0.0.1:8001:80
+port 127.0.0.1:8001:80 # comment
+secret api.example.com X-Api-Key KEY2
+secret api.example.com X-Api-Key KEY2 item more
+secret *.example.com X-Api-Key KEY2 item
+secret api.example.com X-Api-Key 2KEY item
+secret api.example.com X_Api KEY2 item
+secret api.example.com X-Api-Key KEY2 $(id)
+secret api.example.com X-Api-Key KEY2 -w
+secret b.example.com X-Api-Key API_KEY item
+BAD
+  for line in 'github me' 'github me/a/b' 'github -me/shop' 'github me/shop;id'; do
+    printf 'path %s\n%s\n' "$filed" "$line" > "$file"
+    if up claude "$filed"; then fail "accepted: $line"; fi
+  done
+  echo 'github me/shop' > "$file"
+  if up claude "$filed"; then fail "accepted a file without path"; fi
+  # Never through a link, and never from inside the project.
+  good; mv "$file" "$filed/evil"; ln -s "$filed/evil" "$file"
+  if up claude "$filed"; then fail; fi; grep -q 'not a readable regular file' "$tmp/error"
+  rm "$file"; mkdir -p "$filed/config/sbx-up/projects"; mv "$filed/evil" "$filed/config/sbx-up/projects/filed"
+  if XDG_CONFIG_HOME="$filed/config" up claude "$filed"; then fail; fi; grep -q "refusing $filed: the sandbox could change" "$tmp/error"
+  # Also when the project has no file, or the folder doesn't exist yet and could be created there.
+  rm "$filed/config/sbx-up/projects/filed"
+  if XDG_CONFIG_HOME="$filed/config" up claude "$filed"; then fail; fi; untouched
+  rm -r "$filed/config"
+  if XDG_CONFIG_HOME="$filed/config" up claude "$filed"; then fail; fi; untouched
+  mkdir -p "$tmp/conf/sbx-up"
+  if XDG_CONFIG_HOME="$tmp/conf" up -m "$tmp/conf:rw" claude "$filed"; then fail; fi; untouched
+  XDG_CONFIG_HOME="$tmp/conf" up -m "$tmp/conf" claude "$filed"
+  rm "$XDG_STATE_HOME/sbx-up/mounts/filed-claude"
+  # The prompt names them, without values.
+  good
+  run_in_pty $'n\n' bin/sbx-up claude "$filed" > "$tmp/out" 2>&1 || true
+  grep -q '^secrets  github me/shop' "$tmp/out"; grep -q 'API_KEY for api.example.com (Keychain item shop-api-key)' "$tmp/out"
+  grep -q '^ports    127.0.0.1:8000:8000/tcp4' "$tmp/out"; : > "$tmp/error"; no_values
+  # rr runs the real sbx-up: the sandbox gets both; an unknown secret keeps it and rr names it.
+  if command -v fish >/dev/null; then
+    cat > "$tmp/rr-filed.fish" <<'FISH'
+source host/rex/rr.fish
+function rex
+    if test "$argv[2]" = export_projects
+        printf 'filed\tclaude\t%s\t\tfiled-claude\nend\n' $FILED > (string replace file= '' $argv[3])
+    else
+        echo "rex $argv" >> $HOME/calls
+    end
+end
+function sbx-up
+    bin/sbx-up $argv
+end
+rr
+FISH
+    export FILED="$filed" EXISTING="filed-claude=$filed" SECRETS_JSON="$old"
+    : > "$tmp/calls"
+    fish --no-config "$tmp/rr-filed.fish" > "$tmp/out" 2>"$tmp/error"
+    test "$(did | tail -n 5 | cut -d' ' -f1-4)" = "secret set github --sandbox
+secret set-custom --sandbox filed-claude
+create --name filed-claude
+port publish filed-claude 127.0.0.1:8000:8000/tcp4
+port publish filed-claude 0.0.0.0:9000:9001/udp4"
+    grep -q 'open_named project=filed' "$tmp/calls"; no_values
+    : > "$tmp/calls"
+    if SECRETS_JSON='{"secrets":[{"scope":"filed-claude","type":"service","name":"openai"}]}' \
+      fish --no-config "$tmp/rr-filed.fish" > "$tmp/out" 2>"$tmp/error"; then fail; fi
+    grep -q 'service openai' "$tmp/error"; grep -q 'Not rebuilt or opened: filed' "$tmp/error"
+    untouched
+  fi
+  rm "$file"
+)
 # -C starts the agent's resume: line (shell has none); all_agent knows it on the next rebuild.
 : > "$tmp/calls"
 bin/sbx-up -y -C claude "$tmp/fresh"
@@ -1156,7 +1407,7 @@ time.sleep(30)' "$tmp/sig-ready" & pid=$!
   open -t
   test "$(grep -c '^create --name try--' "$tmp/calls")" -eq 3
   test ! -s "$tmp/killed" && test ! -s "$tmp/sent"
-  if grep -vE '^(create --name|rm -f) try--' "$tmp/calls"; then echo "sr -t did more than test" >&2; exit 1; fi
+  if grep -vE '^((create --name|rm -f) try--|secret ls )' "$tmp/calls"; then echo "sr -t did more than test" >&2; exit 1; fi
   if FAIL_CREATE='try--[0-9a-f]*-cooking-claude' open -t; then fail; fi
   open -T
   if grep -q 'try--' "$tmp/calls"; then fail; fi
@@ -1169,6 +1420,22 @@ time.sleep(30)' "$tmp/sig-ready" & pid=$!
     'cooking-claude unset' 'personal-brain-antigravity.claude unset' 'rehab-app-all 0' \
     'try--cooking-claude unset' 'try--personal-brain-antigravity.claude unset' 'try--rehab-app-all 0' | sort)
   rm "$tmp/rehab-app/.sbx-kits/no-cache"
+  # A project file: checked before any tab is stopped, then used for that project's sandbox only.
+  file="$XDG_CONFIG_HOME/sbx-up/projects/rehab-app"
+  printf 'path %s\nport 127.0.0.1:8000:8000\nsecret api.example.com X-Api-Key API_KEY rehab-key\n' "$tmp/rehab-app" > "$file"
+  open
+  test "$(grep -c '^secret set' "$tmp/calls")" -eq 1
+  test "$(sed 's/ --kit .*//; s/ --host .*//' "$tmp/calls" | grep -E '^(secret set|create|port publish).* rehab-app-all( |$)')" = "secret set-custom --sandbox rehab-app-all
+create --name rehab-app-all
+port publish rehab-app-all 127.0.0.1:8000:8000/tcp4"
+  if NO_ITEM=rehab-key open; then fail; fi
+  grep -q 'left as they are: rehab-app-all' "$tmp/notices"
+  if grep -qE '^-HUP 90000[345]$' "$tmp/killed" || grep -qE '^(rm|create).* rehab-app-all' "$tmp/calls"; then fail; fi
+  grep -q '^create --name cooking-claude ' "$tmp/calls"
+  bin/sbx-up -n rebuild-open > "$tmp/plan" 2>"$tmp/notices"
+  grep -q '^sbx secret set-custom --sandbox rehab-app-all ' "$tmp/plan"
+  grep -q '^sbx port publish rehab-app-all 127.0.0.1:8000:8000/tcp4' "$tmp/plan"
+  rm "$file"
   # All fail: nothing is stopped or removed.
   if FAIL_CREATE='try--[^ ]*' open; then fail; fi
   test ! -s "$tmp/killed" && test ! -s "$tmp/sent"

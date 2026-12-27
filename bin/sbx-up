@@ -84,6 +84,9 @@
 #            ~/projects/sandbox-templates/personal
 #            ~/projects/shop/.sbx-kits/project
 #   cache    off                           (with .sbx-kits/no-cache)
+#   secrets  github me/shop                (from the project file, see below)
+#            API_KEY for api.example.com (Keychain item shop-api-key)
+#   ports    127.0.0.1:8000:8000/tcp4
 #   locks    .git/hooks .git/config .sbx-kits
 #   Start? [y/N]
 # A reused sandbox keeps the kits it was created with, so the prompt says so instead of listing them.
@@ -156,6 +159,22 @@
 # Project mixins: every .sbx-kits/<name>/ directory that holds <name>.yaml is added with --kit, in
 # alphabetical order. See project-template/ for a starting point; `sbx-up kit` copies it and
 # leaves mixins the project already has alone.
+#
+# Project file: ${XDG_CONFIG_HOME:-~/.config}/sbx-up/projects/<folder name> on the host gives every
+# sandbox of that project (any flavor, not sealed) its own secrets and ports:
+#   path ~/projects/shop
+#   port 127.0.0.1:8000:8000                          (IPV4:HOST_PORT:SANDBOX_PORT, /udp for UDP)
+#   github me/shop                                    (a token for this repo from sbx-gh-token)
+#   secret api.example.com X-Api-Key API_KEY shop-api-key
+#          (exact host, request header, variable in the sandbox, Keychain item: its service name)
+# It holds no values, and is ignored when path is another folder. sbx-up reads it when it creates a
+# sandbox: after a change rebuild with -r. A rebuild first checks that every secret can be read, and
+# stops if the old sandbox has a secret of its own that isn't in the file (`sbx rm` deletes them;
+# also without a file). The secrets are set after the removal and before the create, so the
+# variables exist from the start; sbx reads the values on the host when needed. If the create fails, they
+# are deleted again. No sandbox may write this folder: sbx-up refuses to mount it. The try-- sandbox gets
+# neither secrets nor ports. A port another sandbox of the project has is left out, with a warning. A
+# port taken out of the file stays until `sbx port unpublish`, since a rebuild keeps published ports.
 #
 # File cache: with a file .sbx-kits/no-cache (its content doesn't matter), sbx-up sets
 # DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE=0, so the sandbox sees files that something else (the Mac,
@@ -851,7 +870,7 @@ history_ok() {
 # that can't be saved is reported. Ports the user can publish again, so the rebuild goes on without
 # them; conversations can't be made again, so save_sandbox fails unless FORCE (-F) and the sandbox
 # stays. What an earlier rebuild saved and never restored is moved aside first, never overwritten.
-# `sbx exec` starts a stopped sandbox.
+# `sbx exec` starts a stopped sandbox, so one runs before the ports are read.
 #   save_sandbox shop-all /Users/me/projects/shop
 #     =>  ~/.local/state/sbx-up/restore/shop-all/ports      127.0.0.1:8080:3000/tcp4
 #         ~/.local/state/sbx-up/restore/shop-all/history    (base64 of a .tgz)
@@ -862,6 +881,7 @@ save_sandbox() {
   # Every step checks its own result: the caller runs `save_sandbox ... || exit 1`, and bash
   # ignores set -e inside a function called that way.
   if [ -n "$DRY_RUN" ]; then
+    run sbx exec --no-progress -u 1000 "$name" true
     run sbx port ls "$name" --json
     run sbx exec --no-progress -u 1000 "$name" sh -c "(save ${HISTORY_PATHS[*]} as base64)"
     return 0
@@ -872,6 +892,9 @@ save_sandbox() {
     echo "sbx-up: $name: cannot prepare $dir to save its conversations, so it stays as it is" >&2
     return 1
   fi
+  # Start it first: a stopped sandbox lists ports whose host port sbx picks without that port.
+  sbx exec --no-progress -u 1000 "$name" true >/dev/null 2>&1 </dev/null ||
+    echo "sbx-up: $name: cannot start it to read its ports" >&2
   # Ports can be published again by hand, so a problem here is reported and the rebuild goes on.
   if raw="$(sbx port ls "$name" --json 2>/dev/null)"; then
     if lines="$(port_specs <<<"$raw" 2>/dev/null)"; then
@@ -927,6 +950,246 @@ save_sandbox() {
   esac
 }
 
+# Reads the project's host-side file (see "Project file" in the header) into PROJECT_GITHUB,
+# PROJECT_SECRETS ("HOST HEADER ENV ITEM" each) and PROJECT_PORTS (as port_specs prints them). Exits on
+# anything it doesn't know. Messages give the line number only: a value pasted by mistake stays unseen.
+#   PROJECT=/Users/me/projects/shop read_project_file   (reads ~/.config/sbx-up/projects/shop)
+read_project_file() {
+  local file dir mount n=0 key rest path="" host header env item extra spec other num='[1-9][0-9]{0,4}'
+  local byte='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  local name='[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?'
+  PROJECT_GITHUB=""; PROJECT_SECRETS=(); PROJECT_PORTS=()
+  dir="${XDG_CONFIG_HOME:-$HOME/.config}/sbx-up/projects"
+  file="$dir/$(basename "$PROJECT")"
+  # A sandbox that can write this folder could give other projects' sandboxes any secret. Checked
+  # without a file too, and up to the first folder that exists: it could create the rest.
+  while [ ! -d "$dir" ]; do dir="$(dirname "$dir")"; done
+  dir="$(cd -P "$dir" && pwd)" || { echo "sbx-up: cannot open $dir" >&2; exit 1; }
+  for mount in "$PROJECT" ${MOUNTS[@]+"${MOUNTS[@]}"}; do
+    case "$mount" in *:ro) continue ;; esac
+    if contains "$mount" "$dir"; then
+      echo "sbx-up: refusing $mount: the sandbox could change the project files in ${file%/*}" >&2
+      exit 1
+    fi
+  done
+  [ -e "$file" ] || [ -L "$file" ] || return 0
+  bad_file() { echo "sbx-up: $file${n:+ line $n}: $1; nothing started or removed" >&2; exit 1; }
+  n=""
+  # A sandbox must not be able to write it: no link that could lead into a project.
+  if [ -L "$file" ] || [ ! -f "$file" ] || [ ! -r "$file" ]; then bad_file "not a readable regular file"; fi
+  n=0
+  while read -r key rest || [ -n "$key" ]; do
+    n=$((n + 1))
+    case "$key" in
+      ""|"#"*) continue ;;
+      path)
+        [ -z "$path" ] || bad_file "a second path"
+        path="$rest"
+        case "$path" in "~/"*) path="$HOME/${path#"~/"}" ;; esac
+        case "$path" in /*) ;; *) bad_file "expected: path /ABSOLUTE/PATH (or ~/PATH)" ;; esac ;;
+      github)
+        [ -z "$PROJECT_GITHUB" ] || bad_file "a second github"
+        [[ $rest =~ ^$name/[A-Za-z0-9._-]+$ ]] || bad_file "expected: github OWNER/REPO"
+        PROJECT_GITHUB="$rest" ;;
+      port)
+        [[ $rest =~ ^$byte\.$byte\.$byte\.$byte:$num:$num(/tcp|/udp)?$ ]] ||
+          bad_file "expected: port IPV4:HOST_PORT:SANDBOX_PORT (or .../udp)"
+        spec="${rest%/tcp}"
+        case "$spec" in */udp) spec+=4 ;; *) spec+=/tcp4 ;; esac
+        other="${spec%/*}"; other="${other#*:}"
+        [ "${other%:*}" -le 65535 ] && [ "${other#*:}" -le 65535 ] || bad_file "no such port number"
+        for other in ${PROJECT_PORTS[@]+"${PROJECT_PORTS[@]}"}; do
+          ! ports_overlap "$spec" "$other" || bad_file "the same host port twice"
+        done
+        PROJECT_PORTS+=("$spec") ;;
+      secret)
+        read -r host header env item extra <<<"$rest"
+        [ -n "$item" ] && [ -z "$extra" ] || bad_file "expected: secret HOST HEADER ENV KEYCHAIN_ITEM"
+        [[ $host =~ ^$name$ ]] || bad_file "HOST must be one exact host name"
+        [[ $header =~ ^[A-Za-z0-9-]+$ && $header != -* ]] || bad_file "not a header name"
+        [[ $env =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || bad_file "not an environment variable name"
+        [[ $item =~ ^[A-Za-z0-9_][A-Za-z0-9_.:@/+-]*$ ]] || bad_file "KEYCHAIN_ITEM can only have letters, digits and _.:@/+-"
+        for other in ${PROJECT_SECRETS[@]+"${PROJECT_SECRETS[@]}"}; do
+          other="${other% *}"
+          [ "${other##* }" != "$env" ] || bad_file "the same variable twice"
+        done
+        PROJECT_SECRETS+=("$host $header $env $item") ;;
+      *) bad_file "unknown entry (path, port, github or secret)" ;;
+    esac
+  done <"$file"
+  n=""
+  [ -n "$path" ] || bad_file "no path line"
+  # /a/shop and /b/shop share the file name: only the project it names gets the secrets.
+  if [ ! "$path" -ef "$PROJECT" ]; then
+    echo "sbx-up: ignoring $file: it is for $path, not $PROJECT" >&2
+    PROJECT_GITHUB=""; PROJECT_SECRETS=(); PROJECT_PORTS=()
+  fi
+}
+
+# True if a published port (as port_specs prints it) takes the host port of a project file's port.
+# File ports are IPv4 with an address; without one, a published port is on loopback.
+#   ports_overlap 127.0.0.1:8000:8000/tcp4 0.0.0.0:8000:3000/tcp  =>  true
+ports_overlap() {
+  local a="${1%/*}" b="${2%/*}" a_type="${1##*/}" b_type="${2##*/}" a_ip b_ip
+  [ "${a_type%4}" = "${b_type%4}" ] || return 1  # tcp6 and udp6 never match
+  a="${a%:*}"; a_ip="${a%:*}"
+  [[ $b == *:* && $b != \[* ]] || return 1  # no host port, or IPv6
+  b="${b%:*}"
+  case "$b" in *:*) b_ip="${b%:*}" ;; *) b_ip=127.0.0.1 ;; esac
+  [ "${a##*:}" = "${b##*:}" ] && { [ "$a_ip" = "$b_ip" ] || [ "$a_ip" = 0.0.0.0 ] || [ "$b_ip" = 0.0.0.0 ]; }
+}
+
+# The shell commands sbx stores and runs on the host whenever it needs a value (absolute paths, since
+# sbx runs them from an empty folder).
+#   github_command me/shop          =>  /Users/me/.local/bin/sbx-gh-token me/shop
+#   keychain_command shop-api-key   =>  /usr/bin/security find-generic-password -s shop-api-key -w
+github_command() { printf '%q %q\n' "$HOME/.local/bin/sbx-gh-token" "$1"; }
+keychain_command() { printf '/usr/bin/security find-generic-password -s %q -w\n' "$1"; }
+
+# Exits unless every secret of the project file can be read now. Prints names, never values.
+check_project_secrets() {
+  local entry host header env item value failed=""
+  if [ -n "$PROJECT_GITHUB" ]; then
+    if [ -n "$DRY_RUN" ]; then printf '%s >/dev/null\n' "$(github_command "$PROJECT_GITHUB")"
+    else
+      value="$("$HOME/.local/bin/sbx-gh-token" "$PROJECT_GITHUB" </dev/null)" && [ -n "$value" ] ||
+        { failed=1; echo "sbx-up: $NAME: no GitHub token for $PROJECT_GITHUB (~/.local/bin/sbx-gh-token)" >&2; }
+    fi
+  fi
+  for entry in ${PROJECT_SECRETS[@]+"${PROJECT_SECRETS[@]}"}; do
+    read -r host header env item <<<"$entry"
+    if [ -n "$DRY_RUN" ]; then printf '%s >/dev/null\n' "$(keychain_command "$item")"; continue; fi
+    if ! value="$(security find-generic-password -s "$item" -w 2>/dev/null </dev/null)" || [ -z "$value" ]; then
+      failed=1; echo "sbx-up: $NAME: cannot read the Keychain item $item (for $env)" >&2
+    elif [ "${#value}" -lt 8 ]; then
+      failed=1; echo "sbx-up: $NAME: the Keychain item $item (for $env) is shorter than the 8 characters sbx needs" >&2
+    fi
+  done
+  value=""
+  [ -z "$failed" ] || { echo "sbx-up: $NAME: nothing started or removed" >&2; exit 1; }
+}
+
+# `sbx rm` deletes a sandbox's own secrets, and only those in the project file come back. So exits,
+# naming them, if sandbox $1 has others; also if sbx can't list them.
+#   sbx secret ls --sandbox shop-all --json  =>  {"secrets": [{"scope": "shop-all", "type": "service",
+#     "name": "github"}], "custom_secrets": [{"scope": "shop-all", "targets": ["api.example.com"], "env": "API_KEY"}]}
+check_old_secrets() {
+  local list have unknown
+  if [ -n "$DRY_RUN" ]; then run sbx secret ls --sandbox "$1" --json; return; fi
+  have="$(printf '%s\n' ${PROJECT_SECRETS[@]+"${PROJECT_SECRETS[@]}"} |
+    jq -Rnc '[inputs | select(. != "") | split(" ") | {host: (.[0] | ascii_downcase), env: .[2]}]')"
+  if ! list="$(sbx secret ls --sandbox "$1" --json </dev/null)" ||
+     ! unknown="$(jq -r --arg github "$PROJECT_GITHUB" --argjson have "$have" '
+       def entries(k): .[k] // [] | if type == "array" then .[] else error("not a list") end
+         | select(.scope | IN("global", "(global)", "host-only") | not);
+       if type != "object" or (has("secrets") or has("custom_secrets") | not) then error("no secrets") else . end
+       | (entries("secrets")
+          | select((.name == "github" and .type != "registry" and $github != "") | not)
+          | "\(.type // "secret") \(.name // "(no name)")"),
+         (entries("custom_secrets")
+          | {env: (.env // ""), hosts: [.targets // [] | .[] | ascii_downcase]} | . as $old
+          | select(any($have[]; .env == $old.env and [.host] == $old.hosts) | not)
+          | "custom \(if .env == "" then "(no variable)" else .env end) for \(.hosts | join(", "))")
+       ' <<<"$list" 2>/dev/null)" || [ -z "$list" ]; then
+    echo "sbx-up: $1: cannot read its secrets (sbx secret ls --sandbox $1 --json), nothing removed" >&2
+    exit 1
+  fi
+  [ -n "$unknown" ] || return 0
+  {
+    echo "sbx-up: $1: a rebuild would delete these secrets, nothing removed:"
+    sed 's/^/  /' <<<"$unknown"
+    echo "  Add them to ${XDG_CONFIG_HOME:-$HOME/.config}/sbx-up/projects/$(basename "$PROJECT") (see sbx-up -h),"
+    echo "  or delete them: sbx secret rm --sandbox $1 (SERVICE, or --placeholder from sbx secret ls)"
+  } >&2
+  exit 1
+}
+
+# Stores one secret for a sandbox name. sbx's own output is shown only on failure: on success it
+# warns that the sandbox doesn't exist yet, which is the point.
+#   store_secret API_KEY sbx secret set-custom --sandbox shop-all --env API_KEY ...
+store_secret() {
+  local what="$1" out
+  shift
+  if [ -n "$DRY_RUN" ]; then run "$@"; return; fi
+  out="$("$@" 2>&1 </dev/null)" && return 0
+  printf '%s\n' "$out" >&2
+  echo "sbx-up: $NAME: cannot store the secret $what, so it was not created. Fix that and start it again." >&2
+  [ ! -d "$(restore_dir "$NAME")" ] ||
+    echo "  Saved conversations and ports stay in $(restore_dir "$NAME") until then." >&2
+  exit 1
+}
+
+# Gives sandbox NAME the project file's secrets, before it is created: sbx sets the variables then.
+set_project_secrets() {
+  local entry host header env item
+  [ -z "$PROJECT_GITHUB" ] || store_secret github sbx secret set github --sandbox "$NAME" -f \
+    --command "$(github_command "$PROJECT_GITHUB")" --refresh 50m
+  for entry in ${PROJECT_SECRETS[@]+"${PROJECT_SECRETS[@]}"}; do
+    read -r host header env item <<<"$entry"
+    store_secret "$env" sbx secret set-custom --sandbox "$NAME" --host "$host" --header "$header" \
+      --env "$env" --command "$(keychain_command "$item")"
+  done
+}
+
+# Deletes what set_project_secrets stored if the sandbox was not created: another project with the
+# same folder name would get them. A half-built sandbox keeps them: `sbx rm` deletes both, and
+# its workspace keeps other projects out.
+drop_project_secrets() {
+  local list placeholders placeholder left=""
+  if list="$(sbx ls --json </dev/null)" &&
+     jq -e --arg n "$NAME" '. // [] | any(.[]; .name == $n)' <<<"$list" >/dev/null 2>&1; then return 0; fi
+  if [ -n "$PROJECT_GITHUB" ]; then
+    sbx secret rm github --sandbox "$NAME" -f >/dev/null 2>&1 </dev/null || true
+  fi
+  if list="$(sbx secret ls --sandbox "$NAME" --json </dev/null)" && placeholders="$(jq -r --arg n "$NAME" \
+       '.custom_secrets // [] | .[] | select(.scope == $n) | .placeholder' <<<"$list" 2>/dev/null)"; then
+    while IFS= read -r placeholder; do
+      [ -z "$placeholder" ] ||
+        sbx secret rm --placeholder "$placeholder" --sandbox "$NAME" -f >/dev/null 2>&1 </dev/null || true
+    done <<<"$placeholders"
+  fi
+  # Trust only a listing that shows none of them.
+  list="$(sbx secret ls --sandbox "$NAME" --json </dev/null)" &&
+    left="$(jq -r --arg n "$NAME" '[(.secrets // [])[], (.custom_secrets // [])[] | select(.scope == $n)] | length' \
+      <<<"$list" 2>/dev/null)" || left=""
+  [ "$left" = 0 ] ||
+    echo "sbx-up: $NAME was not created, but may still have secrets stored under its name; see sbx secret ls --sandbox $NAME and delete them with sbx secret rm" >&2
+}
+
+# Publishes the project file's ports on the new sandbox NAME, one by one, except those another
+# sandbox of the project has (also a stopped one: it takes them again when it starts). A problem is
+# reported and the start goes on.
+publish_project_ports() {
+  local list others="" other specs spec line used=() owner
+  [ ${#PROJECT_PORTS[@]} -gt 0 ] || return 0
+  if ! list="$(sbx ls --json)" || ! others="$(jq -r --arg p "$PROJECT" --arg n "$NAME" '. // [] | .[]
+      | select(.name != $n and (.workspaces // [])[0] == $p) | .name | select(startswith("try--") | not)' \
+      <<<"$list" 2>/dev/null)"; then
+    echo "sbx-up: $NAME: cannot check whether another sandbox uses its ports" >&2
+  fi
+  while IFS= read -r other; do
+    [ -n "$other" ] || continue
+    if [ -n "$DRY_RUN" ]; then run sbx port ls "$other" --json; continue; fi
+    if list="$(sbx port ls "$other" --json 2>/dev/null </dev/null)" && specs="$(port_specs <<<"$list" 2>/dev/null)"; then
+      while IFS= read -r line; do case "$line" in ""|-) ;; *) used+=("$other $line") ;; esac; done <<<"$specs"
+    else
+      echo "sbx-up: $NAME: cannot read the ports of $other" >&2
+    fi
+  done <<<"$others"
+  for spec in "${PROJECT_PORTS[@]}"; do
+    owner=""
+    for line in ${used[@]+"${used[@]}"}; do
+      ! ports_overlap "$spec" "${line#* }" || owner="${line%% *}"
+    done
+    if [ -n "$owner" ]; then
+      echo "sbx-up: $NAME: port $spec is not published, $owner already uses it" >&2
+    else
+      run sbx port publish "$NAME" "$spec" ||
+        echo "sbx-up: $NAME: cannot publish port $spec, going on without it" >&2
+    fi
+  done
+}
+
 # Creates the new sandbox under another name and removes it again, so a build or install hook that
 # fails is found while the old sandbox still exists. slug never leaves two hyphens in a row, so no
 # project's sandbox is called try--*. Reads KITS, PROJECT and MOUNTS (append_workspace).
@@ -980,7 +1243,7 @@ try_sandbox() {
 #   restore_sandbox shop-all /Users/me/projects/shop
 #     =>  sbx exec -i ... tar -x; sbx port publish shop-all 127.0.0.1:8080:3000/tcp4
 restore_sandbox() {
-  local name="$1" project="$2" dir specs=() line
+  local name="$1" project="$2" dir specs=() line port
   dir="$(restore_dir "$name")"
   [ -d "$dir" ] || return 0
   if [ "$(cat "$dir/project" 2>/dev/null)" != "$project" ]; then
@@ -1003,7 +1266,13 @@ restore_sandbox() {
     fi
   fi
   if [ -f "$dir/ports" ]; then
-    while IFS= read -r line; do [ -z "$line" ] || specs+=("$line"); done <"$dir/ports"
+    while IFS= read -r line; do
+      # The project file's ports are published on their own (publish_project_ports).
+      for port in ${PROJECT_PORTS[@]+"${PROJECT_PORTS[@]}"}; do
+        ! ports_overlap "$port" "$line" || line=""
+      done
+      [ -z "$line" ] || specs+=("$line")
+    done <"$dir/ports"
     if [ ${#specs[@]} -eq 0 ] || run sbx port publish "$name" "${specs[@]}"; then
       run rm -f "$dir/ports"
     else
@@ -1313,7 +1582,13 @@ for a in ${CONFIG_ADDONS[@]+"${CONFIG_ADDONS[@]}"} ${ADDONS[@]+"${ADDONS[@]}"}; 
   esac
 done
 
-[ -n "$SEALED" ] || project_kits
+PROJECT_GITHUB=""
+PROJECT_SECRETS=()
+PROJECT_PORTS=()
+if [ -z "$SEALED" ]; then
+  project_kits
+  read_project_file
+fi
 
 check_workspace "$(mounts_record "$NAME")"
 
@@ -1346,6 +1621,12 @@ fi
 if [ -z "$YES" ] && [ -z "$DRY_RUN" ]; then
   confirm
   recheck_sandbox
+fi
+
+# Before the test build too, so rebuild-open finds a missing secret before it stops any tab.
+if [ -z "$REUSE$SEALED" ]; then
+  [ -z "$EXISTS" ] || check_old_secrets "$NAME"
+  check_project_secrets
 fi
 
 # Makes .git/hooks, .git/config and .sbx-kits/ read-only for the sandbox (see the header). Sealed
@@ -1394,7 +1675,10 @@ if [ -n "$EXISTS" ] && [ -z "$REUSE" ]; then
     save_sandbox "$NAME" "$PROJECT" || exit 1
     RESTORE=1
   fi
-  [ -n "$DRY_RUN" ] || recheck_sandbox  # saving takes a while too
+  if [ -z "$DRY_RUN" ]; then  # testing and saving take a while
+    recheck_sandbox
+    [ -n "$SEALED" ] || check_old_secrets "$NAME"
+  fi
   echo "sbx-up: removing existing sandbox $NAME" >&2
   run sbx rm -f "$NAME"
 fi
@@ -1434,22 +1718,38 @@ if [ -n "$REUSE" ]; then
   attach_sandbox
 fi
 
+# Ports can only be published once the sandbox exists, and secrets must go if it can't be created: so
+# create it without attaching then too.
+CREATE_FIRST="$RESTORE"
+[ ${#PROJECT_PORTS[@]} -eq 0 ] || CREATE_FIRST=1
+if [ -n "$PROJECT_GITHUB" ] || [ ${#PROJECT_SECRETS[@]} -gt 0 ]; then
+  CREATE_FIRST=1
+  if [ -z "$DRY_RUN" ]; then
+    trap drop_project_secrets EXIT
+    trap 'exit 130' INT TERM HUP
+  fi
+  set_project_secrets
+fi
 CMD=(sbx run --name "$NAME")
-[ -z "$BUILD_ONLY$RESTORE" ] || CMD=(sbx create --name "$NAME")
+[ -z "$BUILD_ONLY$CREATE_FIRST" ] || CMD=(sbx create --name "$NAME")
 # sealed: --rm (sbx 0.47.0+) removes the sandbox once the agent session exits; -k leaves it out so
 # the sandbox stays for the next `sealed -k`. sbx-up still execs sbx, since tmux/agent.conf tells
 # sandbox panes apart by their foreground process being `sbx`. A sandbox left behind by an
 # interrupted run is removed above on the next sealed start, before its workspace is emptied.
-[ -n "$BUILD_ONLY$RESTORE" ] || [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ] || CMD+=(--rm)
+[ -n "$BUILD_ONLY$CREATE_FIRST" ] || [ -z "$SEALED" ] || [ -n "$SEALED_KEEP" ] || CMD+=(--rm)
 append_workspace
-[ -n "$BUILD_ONLY$RESTORE" ] || [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")
+[ -n "$BUILD_ONLY$CREATE_FIRST" ] || [ ${#ARGS[@]} -eq 0 ] || CMD+=(-- "${ARGS[@]}")
 
-# Something to give back (ports, conversations): create the sandbox without attaching, restore,
+# Something to give it (ports, conversations): create the sandbox without attaching, restore,
 # then attach the way a reused sandbox does. sbx-up still ends in exec sbx (see above).
-if [ -n "$RESTORE" ]; then
+if [ -n "$CREATE_FIRST" ]; then
   if ! run "${CMD[@]}"; then
-    echo "sbx-up: $NAME could not be created. Saved conversations and ports stay in $(restore_dir "$NAME");" >&2
-    echo "  the next start of $NAME creates it and restores them." >&2
+    if [ -n "$RESTORE" ]; then
+      echo "sbx-up: $NAME could not be created. Saved conversations and ports stay in $(restore_dir "$NAME");" >&2
+      echo "  the next start of $NAME creates it and restores them." >&2
+    else
+      echo "sbx-up: $NAME could not be created" >&2
+    fi
     # The next start would reuse a half-built one without restoring. Not removed here: another
     # sbx-up may have created it in the meantime.
     if sbx ls --json 2>/dev/null | jq -e --arg n "$NAME" 'any(.[]; .name == $n)' >/dev/null 2>&1; then
@@ -1457,6 +1757,8 @@ if [ -n "$RESTORE" ]; then
     fi
     exit 1
   fi
+  trap - EXIT INT TERM HUP
+  publish_project_ports
   restore_sandbox "$NAME" "$PROJECT"
   [ -z "$BUILD_ONLY" ] || exit 0
   attach_sandbox
