@@ -86,7 +86,7 @@
       // addons/browser: the Playwright image (image.ref) and the package (pyproject.toml, uv.lock)
       // must have the same version, so they only come together, in their own PR. Microsoft's registry
       // gives no release dates, so the package's 7 days decide. Never automerged: the image has no
-      // Docker Hardened Images signature, and CI doesn't run the browsers. Try page-test first.
+      // Docker Hardened Images signature. test-browser.yml runs the browsers on this PR.
       "matchPackageNames": ["mcr.microsoft.com/playwright/python", "playwright"],
       "groupName": "playwright",
       "groupSlug": "playwright",
