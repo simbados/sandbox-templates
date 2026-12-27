@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# page-test - run a Playwright script (Python) against a folder of web pages, in a container without
+# network.
+#
+#   page-test [-t SECONDS] SCRIPT.py [FOLDER]
+#     FOLDER      the pages, served to the script (default: the current folder)
+#     -t SECONDS  time limit (default 120)
+#
+# The script gets two variables: PAGE_URL (FOLDER, served on 127.0.0.1) and OUT (the one folder it can
+# write to, for screenshots; its path is printed at the end). Exits with the script's exit code,
+# 124 when the time is up. Example: /usr/share/browser/skills/page-test/SKILL.md
+#
+# The first run downloads the browsers (about 1 GB, 4 GB on disk) and the playwright package. The
+# package is installed here with uv, checked against uv.lock, and mounted read-only: nothing is ever
+# installed in the container, which has none of the sandbox's package hardening.
+set -euo pipefail
+
+usage() { sed -n '2,/^set /{/^#/s/^# \{0,1\}//p;}' "$0"; exit "$1"; }
+die() { echo "page-test: $*" >&2; exit 2; }
+
+SHARE=/usr/share/browser
+NEED_MB=4096  # what the pull takes on Docker's disk
+limit=120
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h|--help) usage 0 ;;
+    -t) [[ ${2:-} =~ ^[1-9][0-9]{0,4}$ ]] || die "-t needs a number of seconds"
+        limit=$2; shift 2 ;;
+    --) shift; break ;;
+    -*) die "unknown option $1 (see page-test -h)" ;;
+    *) break ;;
+  esac
+done
+[ $# -ge 1 ] && [ $# -le 2 ] || usage 2 >&2
+[ -f "$1" ] || die "no such script: $1"
+[ -d "${2:-.}" ] || die "no such folder: ${2:-.}"
+# The x keeps a line break at the end of a name, which $(...) would drop: that is another path.
+script=$(realpath -- "$1"; echo x); script=${script%$'\nx'}
+page=$(realpath -- "${2:-.}"; echo x); page=${page%$'\nx'}
+[ "$(id -u)" != 0 ] || die "run it as the agent user, not as root"
+
+# The page folder may be inside the home folder, but not be it or contain it, or Docker's socket.
+for path in "$(realpath -- "$HOME")" /run/docker.sock /var/run/docker.sock; do
+  case "$path/" in "${page%/}/"*) die "$page contains $path; give the folder with the pages" ;; esac
+done
+for path in "$script" "$page"; do
+  case "$path" in *[,\"$'\n']*) die "Docker can't mount a path with a comma, quote or line break: $path" ;; esac
+done
+
+image=$(grep -v '^#' "$SHARE/image.ref")
+
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  root=$(docker info --format '{{.DockerRootDir}}') || die "Docker is not running in this sandbox"
+  free=$(df -Pm "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+  [ -n "$free" ] || die "cannot tell how much space is free in $root"
+  [ "$free" -ge "$NEED_MB" ] ||
+    die "the browser image needs about 4 GB, but only $free MB are free in $root; 'docker system df' shows what is using it"
+  echo "page-test: downloading the browser image once: about 1 GB, 4 GB on disk" >&2
+  docker pull -q "$image" >/dev/null || {
+    echo "page-test: the download failed. If a host was blocked (*.data.mcr.microsoft.com differs by region), allow it on the Mac:" >&2
+    echo "  sbx policy allow network --sandbox ${SANDBOX_NAME:-${SANDBOX_VM_ID:-NAME}} HOST" >&2
+    exit 2
+  }
+fi
+
+# The playwright package, for the image's Python 3.12. Built aside and moved, so a folder with the
+# final name is always complete.
+site="${XDG_CACHE_HOME:-$HOME/.cache}/page-test/$(sha256sum "$SHARE/uv.lock" | cut -c1-16)-$(uname -m)"
+if [ ! -d "$site" ]; then
+  echo "page-test: installing the playwright package from the lockfile" >&2
+  mkdir -p "$(dirname "$site")"
+  new=$(mktemp -d "$site.XXXXXX")
+  trap 'rm -rf "$new"' EXIT
+  uv export -q --project "$SHARE" --frozen --no-python-downloads --no-emit-project -o "$new/requirements.txt" >/dev/null
+  # Wheels only (no build scripts run), every file checked against its hash.
+  uv pip install -q --no-python-downloads --target "$new/site" --python-version 3.12 \
+    --python-platform "$(uname -m)-manylinux_2_28" --only-binary :all: --require-hashes --no-deps \
+    -r "$new/requirements.txt"
+  mv -T "$new/site" "$site" 2>/dev/null || [ -d "$site" ]  # another page-test was faster
+  rm -rf "$new"
+  trap - EXIT
+fi
+
+out=$(mktemp -d "${TMPDIR:-/tmp}/page-test.XXXXXX")
+name=$(basename "$out" | tr . -)
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+trap 'exit 130' INT TERM HUP
+
+# DOCKER_CONFIG: a folder without config.json, or the Docker client would add the proxy settings from it
+# to the container. env -i: only these variables reach the script. The container ends itself after the
+# limit; the outer timeout is for a Docker that hangs.
+rc=0
+started=$SECONDS
+DOCKER_CONFIG="$SHARE" timeout -k 10 "$((limit + 30))" docker run --rm --init --name "$name" --pull never \
+  --network none --cap-drop ALL --security-opt no-new-privileges \
+  --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+  --memory 2g --memory-swap 2g --shm-size 512m --pids-limit 512 \
+  --mount "type=bind,source=$page,target=/page,readonly" \
+  --mount "type=bind,source=$script,target=/script.py,readonly" \
+  --mount "type=bind,source=$SHARE/run.py,target=/run.py,readonly" \
+  --mount "type=bind,source=$site,target=/site,readonly" \
+  --mount "type=bind,source=$out,target=/out" \
+  --workdir /out "$image" \
+  env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+  timeout -k 5 "$limit" python3 -B -u /run.py </dev/null || rc=$?
+
+# A script that ignores the first signal is killed: 137, like one that runs out of memory.
+if [ "$rc" = 137 ] && [ $((SECONDS - started)) -ge "$limit" ]; then rc=124; fi
+[ "$rc" != 124 ] || echo "page-test: stopped after $limit seconds (-t SECONDS for more)" >&2
+[ "$rc" != 137 ] || echo "page-test: killed, probably out of memory (2 GB)" >&2
+echo "page-test: output in $out"
+exit "$rc"

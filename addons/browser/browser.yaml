@@ -1,0 +1,27 @@
+# syntax=docker/sandbox-kit:3
+#
+# browser add-on for sbx-up (github.com/simbados/sandbox-templates): the `page-test` command, which
+# runs Playwright scripts against web pages in a locked-down container, and the skill for it. Not part
+# of shell-base; add it with `sbx-up claude +browser` or the add-on config (see the README).
+# Built from browser.dockerfile, a files-only layer on top of shell-base. The browsers are not in it:
+# page-test pulls them on first use.
+schemaVersion: "3"
+kind: mixin
+displayName: browser (page tests in Chromium and WebKit)
+description: >-
+  The page-test command and skill: Playwright scripts test local web pages in Chromium and WebKit,
+  in a container without network.
+sourceUrl: https://github.com/simbados/sandbox-templates
+capabilities:
+  - type: com.docker.sandbox/agent-skill@1
+    optional: true
+    config:
+      path: /usr/share/browser/skills/page-test
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          # The image pull. The registry sends each download on to a host of the nearest region; in
+          # another region, page-test shows the blocked host (see the README).
+          - mcr.microsoft.com
+          - westeurope.data.mcr.microsoft.com

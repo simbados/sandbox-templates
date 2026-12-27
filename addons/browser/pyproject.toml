@@ -1,0 +1,11 @@
+# Not a package: only what page-test gives Playwright scripts. uv.lock pins every file by hash.
+# Same version as the image in image.ref, which has the matching browsers but not this package.
+[project]
+name = "page-test"
+version = "0"
+requires-python = "==3.12.*"  # the image's Python
+dependencies = ["playwright==1.66.1"]
+
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'"]
