@@ -19,6 +19,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export HOME=$tmp XDG_STATE_HOME=$tmp/state XDG_CONFIG_HOME=$tmp/config XDG_CACHE_HOME=$tmp/cache
 export PATH="$tmp/bin:$PATH"
+unset DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE  # the cache tests start without it
 # Exercise both injected files without changing the running sandbox.
 (
   helper=personal/config/compact-guidance
@@ -99,6 +100,9 @@ if [[ $1 == ls ]]; then
   fi
 else
   echo "$*" >> "$HOME/calls"
+  if [[ $1 == create || $1 == run ]]; then
+    echo "$1 $3 ${DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE-unset}" | sed 's/try--[0-9a-f]*-/try--/' >> "$HOME/cache-env"
+  fi
   # PORTS_JSON: what port ls prints. HISTORY: what exec prints when saving (base64), followed by
   # its digest like the sandbox does; RAW_HISTORY: printed as it is (a cut transfer); FAIL_EXEC:
   # exec fails. A restoring exec (-i) records its stdin.
@@ -1157,6 +1161,14 @@ time.sleep(30)' "$tmp/sig-ready" & pid=$!
   open -T
   if grep -q 'try--' "$tmp/calls"; then fail; fi
   test "$(grep -c '^create --name ' "$tmp/calls")" -eq 3
+  # .sbx-kits/no-cache counts for its own project only, in the test build and the real one.
+  touch "$tmp/rehab-app/.sbx-kits/no-cache"
+  : > "$tmp/cache-env"
+  open
+  grep '^create ' "$tmp/cache-env" | sort | cmp - <(printf 'create %s\n' \
+    'cooking-claude unset' 'personal-brain-antigravity.claude unset' 'rehab-app-all 0' \
+    'try--cooking-claude unset' 'try--personal-brain-antigravity.claude unset' 'try--rehab-app-all 0' | sort)
+  rm "$tmp/rehab-app/.sbx-kits/no-cache"
   # All fail: nothing is stopped or removed.
   if FAIL_CREATE='try--[^ ]*' open; then fail; fi
   test ! -s "$tmp/killed" && test ! -s "$tmp/sent"
@@ -1183,6 +1195,31 @@ test "$rc" -eq 1
 grep -q 'not started' "$tmp/prompt"
 grep -q 'notes (ro)' "$tmp/prompt"
 grep -q 'lib (rw)' "$tmp/prompt"
+
+# .sbx-kits/no-cache turns the file cache off for every sandbox sbx-up creates or starts there.
+(
+  mkdir -p "$tmp/cached/.sbx-kits"
+  cached=$(cd -P "$tmp/cached" && pwd)
+  prompt() { run_in_pty $'n\n' bin/sbx-up "$@" claude "$cached" > "$tmp/prompt" 2>&1 || true
+    grep -q 'not started' "$tmp/prompt"; }
+  for want in unset 0; do
+    [ "$want" = unset ] || touch "$cached/.sbx-kits/no-cache"
+    : > "$tmp/cache-env"
+    bin/sbx-up -y claude "$cached" 2>/dev/null
+    EXISTING="cached-claude=$cached" HISTORY=aGk= bin/sbx-up -y -r claude "$cached" 2>/dev/null
+    cmp "$tmp/cache-env" <(printf "%s $want\n" 'run cached-claude' \
+      'create try--cached-claude' 'create cached-claude' 'run cached-claude')
+    bin/sbx-up -n claude "$cached" > "$tmp/dry"
+    prompt
+    if [ "$want" = 0 ]; then
+      grep -q '^cache    off' "$tmp/prompt"
+      grep -q '^export DOCKER_SANDBOXES_ENABLE_VIRTIOFS_CACHE=0' "$tmp/dry"
+      # A reused sandbox keeps the mode it was created with.
+      EXISTING="cached-claude=$cached" prompt
+      grep -q '^cache    as created' "$tmp/prompt"
+    elif grep -q '^cache \|VIRTIOFS' "$tmp/prompt" "$tmp/dry"; then fail; fi
+  done
+)
 
 echo '  - uses: docker://registry.example.invalid/tool:latest' > "$tmp/.github/workflows/test.yml"
 if bash .github/scripts/verify-action-shas.sh "$tmp" > "$tmp/result" 2>&1; then fail; fi
