@@ -127,9 +127,40 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
   while the sandbox runs, turn off its file cache: `sbx-up unlock`, `touch .sbx-kits/no-cache`, then
   `sbx-up -r <flavor>`. File access gets slower. The setting is fixed when a sandbox is created, so
   removing the file needs a rebuild too.
+- **Secrets and ports per project:** see [Project file](#project-file).
 - **Names** come from the folder name: `/a/shop` and `/b/shop` both map to `shop-<flavor>`, and
   `sbx-up` refuses the second. Give projects distinct folder names.
 - **Saved state** is in `~/.local/state/sbx-up/` (mounts, add-ons, restore).
+
+## Project file
+
+`~/.config/sbx-up/projects/<folder name>` on the Mac gives every `sbx-up` sandbox of a project its own
+secrets and ports, also after a rebuild. It holds names only, no values. Not for sealed sandboxes.
+
+```text
+path ~/projects/shop
+port 127.0.0.1:8000:8000
+github me/shop
+secret api.example.com X-Api-Key API_KEY shop-api-key
+```
+
+| Line | What |
+|---|---|
+| `path` | the project; for any other folder the file is ignored |
+| `port` | `IPV4:HOST_PORT:SANDBOX_PORT`, with `/udp` for UDP |
+| `github` | a token for this one repo from `sbx-gh-token` |
+| `secret` | exact host, request header, variable in the sandbox, Keychain item |
+
+Store a value (it asks for it): `security add-generic-password -a $USER -s shop-api-key -w`. The sandbox
+only sees a placeholder in `API_KEY`.
+
+- **After a change:** `sbx-up -r <flavor>`. `sbx-up -n -r <flavor>` shows what it would do.
+- **A rebuild stops before removing anything** if a secret can't be read, or if the old sandbox has a
+  secret of its own that isn't in the file (removing a sandbox deletes those). This also applies to
+  projects without a file: add the secret, or delete it with `sbx secret rm --sandbox NAME`.
+- **Two sandboxes of one project** can't share a port: the second starts without it, with a warning.
+- **Removing a port:** take it out of the file and run `sbx port unpublish NAME 8000:8000`.
+- **The test build** (`try--`) gets neither, so install and startup hooks can't rely on them there.
 
 ## Add-ons
 
