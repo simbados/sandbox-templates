@@ -472,6 +472,114 @@ fi
 grep -q '^export BRAIN_SKIP_HOOKS=1; ' personal/skills/cross-review/SKILL.md
 grep -q BRAIN_SKIP_HOOKS addons/brain/brain
 
+# page-test (addons/browser), with a fake docker, uv and df: arguments, first-use steps, container flags.
+(
+  t="$tmp/page test"; bin="$tmp/browser-bin"; export HOME="$tmp/browser-home" XDG_CACHE_HOME="$tmp/browser-cache"
+  mkdir -p "$t/site" "$bin" "$HOME" "$tmp/browser-share"
+  cp addons/browser/{image.ref,run.py,pyproject.toml,uv.lock} "$tmp/browser-share/"
+  sed "s|^SHARE=.*|SHARE=$tmp/browser-share|" addons/browser/page-test > "$bin/page-test"
+  cat > "$bin/docker" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/docker"
+if [ "${STOP_IN:-}" = "$1" ]; then echo $$ > "$HOME/waiting"; exec sleep 20; fi
+case "$1" in
+  image) [ -e "$HOME/pulled" ] ;;
+  info) echo /docker-root ;;
+  pull) [ -z "${FAIL_PULL:-}" ] && touch "$HOME/pulled" ;;
+  run) printf '%s\n' "$@" > "$HOME/run"; echo "${DOCKER_CONFIG:-}" > "$HOME/config"; sleep "${RUN_SLEEP:-0}"; exit "${RUN_RC:-0}" ;;
+esac
+STUB
+  cat > "$bin/uv" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$HOME/uv"
+if [ "${STOP_IN:-}" = "uv" ]; then echo $$ > "$HOME/waiting"; exec sleep 20; fi
+while [ $# -gt 0 ]; do if [ "$1" = --target ]; then mkdir -p "$2/playwright"; fi; shift; done
+[ -z "${FAIL_UV:-}" ]
+STUB
+  printf '#!/usr/bin/env bash\necho head; echo "disk 1 1 ${FREE:-9000} 1%% /"\n' > "$bin/df"
+  chmod +x "$bin"/*
+  export PATH="$bin:$PATH" SANDBOX_NAME=shop-all SECRET_TOKEN=hunter2
+  touch "$t/script.py" "$t/a,b.py"
+  pt() { page-test "$@" > "$HOME/out" 2>&1; }
+  # Wrong arguments, and folders that must not be mounted: Docker isn't even asked.
+  for args in "" "$t/missing.py" "$t/script.py $t/missing" "-t 0 x" "-t x x" "--privileged x"; do
+    if (IFS=' '; cd /; pt $args); then fail "$args"; fi
+  done
+  for folder in "$HOME" / "$tmp"; do if pt "$t/script.py" "$folder"; then fail "$folder"; fi; done
+  if pt "$t/a,b.py" "$t/site"; then fail; fi
+  # A folder name ending in a line break isn't the folder without it (here a link to the home folder).
+  mkdir "$t/evil"$'\n'; ln -s "$HOME" "$t/evil"
+  if pt "$t/script.py" "$t/evil"$'\n'; then fail; fi
+  test ! -e "$HOME/docker"
+  # Not enough space: stops before the download. A failed download names the command for a blocked host.
+  if FREE=4095 pt "$t/script.py" "$t/site"; then fail; fi
+  grep -q 'about 4 GB, but only 4095 MB are free' "$HOME/out"
+  if grep -q '^pull' "$HOME/docker"; then fail; fi
+  if FAIL_PULL=1 pt "$t/script.py" "$t/site"; then fail; fi
+  grep -q 'sbx policy allow network --sandbox shop-all HOST' "$HOME/out"
+  # A failed package install leaves nothing behind that looks installed.
+  if FAIL_UV=1 pt "$t/script.py" "$t/site"; then fail; fi
+  test -z "$(ls "$XDG_CACHE_HOME/page-test")"; test ! -e "$HOME/run"
+  # First run: says how big it is, pulls by digest, installs from the lockfile with every hash checked.
+  rm "$HOME/docker" "$HOME/uv" "$HOME/pulled"
+  image="$(grep -v '^#' addons/browser/image.ref)"
+  pt "$t/script.py" "$t/site"
+  grep -q '4 GB' "$HOME/out"; grep -qxF "pull -q $image" "$HOME/docker"; [[ $image == *@sha256:* ]]
+  grep -q '^export .*--frozen' "$HOME/uv"
+  for flag in '--only-binary :all:' --require-hashes --no-deps; do grep '^pip install' "$HOME/uv" | grep -qF -- "$flag"; done
+  out="$(sed -n 's/^page-test: output in //p' "$HOME/out")"; test -d "$out"
+  site="$(echo "$XDG_CACHE_HOME"/page-test/*)"
+  # The exact container: any new flag, mount or variable has to be added here too.
+  sed "s|$out|OUT|; s|page-test-[A-Za-z0-9]*|NAME|" "$HOME/run" | tr '\n' ' ' > "$HOME/got"
+  printf '%s ' run --rm --init --name NAME --pull never --network none --cap-drop ALL \
+    --security-opt no-new-privileges --user "$(id -u):$(id -g)" --read-only \
+    --tmpfs /tmp:rw,nosuid,nodev,size=512m --memory 2g --memory-swap 2g --shm-size 512m --pids-limit 512 \
+    --mount "type=bind,source=$t/site,target=/page,readonly" \
+    --mount "type=bind,source=$t/script.py,target=/script.py,readonly" \
+    --mount "type=bind,source=$tmp/browser-share/run.py,target=/run.py,readonly" \
+    --mount "type=bind,source=$site,target=/site,readonly" \
+    --mount "type=bind,source=OUT,target=/out" --workdir /out "$image" \
+    env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    timeout -k 5 120 python3 -B -u /run.py | diff - "$HOME/got"
+  grep -q '^rm -f page-test-' "$HOME/docker"
+  # Second run, from the page folder: no download or install, own time limit, the script's exit code.
+  rm "$HOME/docker" "$HOME/uv" -r "$out"
+  rc=0; (cd "$t/site"; RUN_RC=124 pt -t 7 ../script.py) || rc=$?
+  test "$rc" = 124; grep -q 'stopped after 7 seconds' "$HOME/out"
+  grep -qxF "type=bind,source=$t/site,target=/page,readonly" "$HOME/run"
+  test ! -e "$HOME/uv"; if grep -q '^pull' "$HOME/docker"; then fail; fi
+  # The Docker client reads no config.json, whose proxy settings it would pass on to the container.
+  test "$(cat "$HOME/config")" = "$tmp/browser-share"
+  # Killed after the time limit: a timeout. Killed before: out of memory.
+  rm -r "$(sed -n 's/^page-test: output in //p' "$HOME/out")"
+  rc=0; RUN_RC=137 RUN_SLEEP=2 pt -t 1 "$t/script.py" "$t/site" || rc=$?
+  test "$rc" = 124; grep -q 'stopped after 1 seconds' "$HOME/out"
+  rm -r "$(sed -n 's/^page-test: output in //p' "$HOME/out")"
+  rc=0; RUN_RC=137 pt "$t/script.py" "$t/site" || rc=$?
+  test "$rc" = 137; grep -q 'out of memory' "$HOME/out"
+  rm -r "$(sed -n 's/^page-test: output in //p' "$HOME/out")"
+  # Stopped by a signal, in the download, the package install or the script: ends at once, leaves no
+  # running command, container or half an install behind.
+  mkdir "$tmp/browser-out"
+  for step in pull uv run; do
+    rm -rf "$HOME"/{docker,run,uv,pulled,waiting} "$XDG_CACHE_HOME/page-test"
+    TMPDIR="$tmp/browser-out" STOP_IN=$step page-test "$t/script.py" "$t/site" > "$HOME/out" 2>&1 & pid=$!
+    for _ in {1..100}; do [ ! -s "$HOME/waiting" ] || break; sleep 0.1; done
+    waiting=$(cat "$HOME/waiting"); started=$SECONDS
+    kill -TERM "$pid"; rc=0; wait "$pid" || rc=$?
+    test "$rc" = 130; test $((SECONDS - started)) -lt 10
+    if kill -0 "$waiting" 2>/dev/null; then fail "$step still runs"; fi
+    case $step in
+      run) grep -q '^rm -f page-test-' "$HOME/docker" ;;
+      *) test ! -e "$HOME/run"; test -z "$(compgen -G "$XDG_CACHE_HOME/page-test/*" || true)" ;;
+    esac
+  done
+)
+# The image and the package must be the same Playwright version, in the lockfile too.
+version="$(sed -nE 's/^dependencies = \["playwright==([0-9.]+)"\]$/\1/p' addons/browser/pyproject.toml)"
+grep -q "^mcr.microsoft.com/playwright/python:v$version-noble@sha256:[0-9a-f]\{64\}$" addons/browser/image.ref
+grep -A1 '^name = "playwright"' addons/browser/uv.lock | grep -qxF "version = \"$version\""
+
 # pick-reviewer: another agent with at least 30% left, the most first, else whoever has the most.
 (
   export CODEX_HOME="$tmp/codex-home"

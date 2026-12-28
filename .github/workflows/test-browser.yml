@@ -1,0 +1,37 @@
+name: Test the browser add-on
+
+# Runs page-test for real, on PRs that change it (Renovate's Playwright updates too). Not on every PR:
+# it downloads a 1 GB image. tests/scripts.sh covers the command with a fake Docker on all of them.
+on:
+  pull_request:
+    paths:
+      - "addons/browser/**"
+      - "tests/page-test.sh"
+      - ".github/workflows/test-browser.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-browser-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  page-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # arm64 is what sbx runs on Apple silicon.
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Fetch repository without third-party actions
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          git checkout --quiet FETCH_HEAD
+      - name: Test pages in Chromium and WebKit
+        run: bash tests/page-test.sh

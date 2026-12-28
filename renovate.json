@@ -81,6 +81,27 @@
       "matchPackageNames": ["sbx/shell", "sbx/*-mixin"],
       "matchUpdateTypes": ["digest"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      // addons/browser: the Playwright image (image.ref) and the package (pyproject.toml, uv.lock)
+      // must have the same version, so they only come together, in their own PR. Microsoft's registry
+      // gives no release dates, so the package's 7 days decide. Never automerged: the image has no
+      // Docker Hardened Images signature. test-browser.yml runs the browsers on this PR.
+      "matchPackageNames": ["mcr.microsoft.com/playwright/python", "playwright"],
+      "groupName": "playwright",
+      "groupSlug": "playwright",
+      "schedule": ["before 6am on thursday"],
+      "minimumGroupSize": 2,
+      "minimumReleaseAge": "7 days",
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "automerge": false
+    },
+    {
+      // requires-python in addons/browser/pyproject.toml is the Playwright image's Python, not a
+      // version to keep up to date. tests/page-test.sh fails when the image gets another one.
+      "matchManagers": ["pep621"],
+      "matchDepTypes": ["requires-python"],
+      "enabled": false
     }
   ],
   "customManagers": [
@@ -93,6 +114,16 @@
       "managerFilePatterns": [
         "/(^|/)agents/[^/]+\\.ref$/"
       ],
+      "matchStrings": [
+        "(?<depName>[a-z0-9./_-]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "docker"
+    },
+    {
+      // The Playwright image of the browser add-on, same format as agents/*.ref.
+      "customType": "regex",
+      "managerFilePatterns": ["/(^|/)addons/browser/image\\.ref$/"],
       "matchStrings": [
         "(?<depName>[a-z0-9./_-]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[a-f0-9]+)"
       ],

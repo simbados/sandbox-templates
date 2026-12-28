@@ -258,6 +258,22 @@ The first field is a project, or `*` for all of them.
 brain's hooks show the open tasks when a session starts and ask once per commit to update them.
 Claude Code, Codex and agy all get them. Rebuild shell-base too: agy's hooks file links through it.
 
+### Browser tests (`+browser`)
+
+`page-test SCRIPT.py [FOLDER]` runs a [Playwright](https://playwright.dev/python/) script against local
+pages in Chromium and WebKit, Safari's engine. The `page-test` skill shows agents how. WebKit here is
+close to Safari, but doesn't replace a check on a real iPhone.
+
+- **Disk space:** the first run downloads about 1 GB, which takes about 4 GB in the sandbox. After a
+  rebuild it may have to be downloaded again.
+- **Locked down:** the script's container has no network, no secrets and no rights. It can read FOLDER
+  and write only to one output folder, whose path is printed. It stops after 120 seconds (`-t` changes that).
+- **Nothing is installed in it:** `uv` installs the Python package in the sandbox, checked against
+  `addons/browser/uv.lock`, and the container gets it read-only.
+- **Blocked download:** Microsoft's registry uses a different host in each region, and the add-on allows only
+  the one for western Europe. Elsewhere, allow the host named in the error:
+  `sbx policy allow network --sandbox NAME REGION.data.mcr.microsoft.com`.
+
 ## Reviews
 
 `/cross-review` has another agent review the work before a push. It is part of `personal/`.
@@ -344,7 +360,7 @@ To roll back in the same shell, run `python3 -I scripts/install-host.py --revisi
 | `shell-base/` | base kit: Debian, Docker, fish, mise, hardened package managers, dependency scanning, allow list |
 | `personal/` | sbx-up mixin for Git, Helix, terminal settings for Claude Code and Codex, personal agent guidance and the cross-review skill |
 | `agents/*.ref` | agent mixins (pinned), `launch:` and `resume:` commands |
-| `addons/` | optional mixins (brain) |
+| `addons/` | optional mixins (brain, browser) |
 | `project-template/` | starting `.sbx-kits/` ([README](project-template/README.md)) |
 | `scripts/fetch-sbx-docs.sh` | sbx CLI reference into `docs/sbx-cli/` (gitignored, start at `INDEX.md`) |
 

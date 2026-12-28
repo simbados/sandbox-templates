@@ -14,6 +14,7 @@ build() { # NAME DIR [docker build arguments]
 # The quick mixins first: a broken descriptor fails before the slow base build.
 build personal personal "$@"
 build brain addons/brain "$@"
+build browser addons/browser "$@"
 build project project-template/.sbx-kits/project "$@"
 build shell-base shell-base "$@"
 
@@ -22,6 +23,7 @@ docker build -q -t sbt-stack - <<'EOF'
 FROM sbt-shell-base
 COPY --from=sbt-personal / /
 COPY --from=sbt-brain / /
+COPY --from=sbt-browser / /
 EOF
 
 echo "== check"
@@ -50,9 +52,15 @@ jq -e . /etc/codex/hooks.json >/dev/null
 test -z "$(find /home/agent -maxdepth 2 ! -user agent -print -quit)"
 
 # agy finds the skills and hooks through shell-base's links.
-for skill in scan-dependencies cross-review brain; do test -r ~/.gemini/config/skills/$skill/SKILL.md; done
+for skill in scan-dependencies cross-review brain page-test; do test -r ~/.gemini/config/skills/$skill/SKILL.md; done
 jq -e 'length > 0' ~/.gemini/config/hooks.json >/dev/null
 brain --help >/dev/null
+
+# page-test: its files are there, and the lockfile matches. The browsers are pulled on first use, not here.
+page-test -h >/dev/null
+test -r /usr/share/browser/skills/page-test/SKILL.md && test -r /usr/share/browser/run.py
+grep -q '@sha256:' /usr/share/browser/image.ref
+uv export -q --project /usr/share/browser --frozen --offline --no-python-downloads --no-emit-project | grep -q '^playwright=='
 
 # The personal install hook works on the real base.
 install-personal
