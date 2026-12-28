@@ -95,6 +95,13 @@
       "minimumReleaseAge": "7 days",
       "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": false
+    },
+    {
+      // requires-python in addons/browser/pyproject.toml is the Playwright image's Python, not a
+      // version to keep up to date. tests/page-test.sh fails when the image gets another one.
+      "matchManagers": ["pep621"],
+      "matchDepTypes": ["requires-python"],
+      "enabled": false
     }
   ],
   "customManagers": [

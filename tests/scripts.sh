@@ -481,6 +481,7 @@ grep -q BRAIN_SKIP_HOOKS addons/brain/brain
   cat > "$bin/docker" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$HOME/docker"
+if [ "${STOP_IN:-}" = "$1" ]; then echo $$ > "$HOME/waiting"; exec sleep 20; fi
 case "$1" in
   image) [ -e "$HOME/pulled" ] ;;
   info) echo /docker-root ;;
@@ -491,6 +492,7 @@ STUB
   cat > "$bin/uv" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$HOME/uv"
+if [ "${STOP_IN:-}" = "uv" ]; then echo $$ > "$HOME/waiting"; exec sleep 20; fi
 while [ $# -gt 0 ]; do if [ "$1" = --target ]; then mkdir -p "$2/playwright"; fi; shift; done
 [ -z "${FAIL_UV:-}" ]
 STUB
@@ -556,6 +558,22 @@ STUB
   rc=0; RUN_RC=137 pt "$t/script.py" "$t/site" || rc=$?
   test "$rc" = 137; grep -q 'out of memory' "$HOME/out"
   rm -r "$(sed -n 's/^page-test: output in //p' "$HOME/out")"
+  # Stopped by a signal, in the download, the package install or the script: ends at once, leaves no
+  # running command, container or half an install behind.
+  mkdir "$tmp/browser-out"
+  for step in pull uv run; do
+    rm -rf "$HOME"/{docker,run,uv,pulled,waiting} "$XDG_CACHE_HOME/page-test"
+    TMPDIR="$tmp/browser-out" STOP_IN=$step page-test "$t/script.py" "$t/site" > "$HOME/out" 2>&1 & pid=$!
+    for _ in {1..100}; do [ ! -s "$HOME/waiting" ] || break; sleep 0.1; done
+    waiting=$(cat "$HOME/waiting"); started=$SECONDS
+    kill -TERM "$pid"; rc=0; wait "$pid" || rc=$?
+    test "$rc" = 130; test $((SECONDS - started)) -lt 10
+    if kill -0 "$waiting" 2>/dev/null; then fail "$step still runs"; fi
+    case $step in
+      run) grep -q '^rm -f page-test-' "$HOME/docker" ;;
+      *) test ! -e "$HOME/run"; test -z "$(compgen -G "$XDG_CACHE_HOME/page-test/*" || true)" ;;
+    esac
+  done
 )
 # The image and the package must be the same Playwright version, in the lockfile too.
 version="$(sed -nE 's/^dependencies = \["playwright==([0-9.]+)"\]$/\1/p' addons/browser/pyproject.toml)"

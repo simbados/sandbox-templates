@@ -49,6 +49,19 @@ done
 
 image=$(grep -v '^#' "$SHARE/image.ref")
 
+# Slow commands go through run, in the background: bash runs a trap only after a foreground command has
+# ended, so Ctrl-C would wait for a download or the time limit.
+pid="" new="" name=""
+run() { local rc=0; "$@" & pid=$!; wait "$pid" || rc=$?; pid=""; return "$rc"; }
+cleanup() {
+  [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+  [ -z "$name" ] || docker rm -f "$name" >/dev/null 2>&1 || true
+  [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
+  [ -z "$new" ] || rm -rf "$new"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
 if ! docker image inspect "$image" >/dev/null 2>&1; then
   root=$(docker info --format '{{.DockerRootDir}}') || die "Docker is not running in this sandbox"
   free=$(df -Pm "$root" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
@@ -56,7 +69,7 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
   [ "$free" -ge "$NEED_MB" ] ||
     die "the browser image needs about 4 GB, but only $free MB are free in $root; 'docker system df' shows what is using it"
   echo "page-test: downloading the browser image once: about 1 GB, 4 GB on disk" >&2
-  docker pull -q "$image" >/dev/null || {
+  run docker pull -q "$image" >/dev/null || {
     echo "page-test: the download failed. If a host was blocked (*.data.mcr.microsoft.com differs by region), allow it on the Mac:" >&2
     echo "  sbx policy allow network --sandbox ${SANDBOX_NAME:-${SANDBOX_VM_ID:-NAME}} HOST" >&2
     exit 2
@@ -70,28 +83,24 @@ if [ ! -d "$site" ]; then
   echo "page-test: installing the playwright package from the lockfile" >&2
   mkdir -p "$(dirname "$site")"
   new=$(mktemp -d "$site.XXXXXX")
-  trap 'rm -rf "$new"' EXIT
-  uv export -q --project "$SHARE" --frozen --no-python-downloads --no-emit-project -o "$new/requirements.txt" >/dev/null
+  run uv export -q --project "$SHARE" --frozen --no-python-downloads --no-emit-project -o "$new/requirements.txt" >/dev/null
   # Wheels only (no build scripts run), every file checked against its hash.
-  uv pip install -q --no-python-downloads --target "$new/site" --python-version 3.12 \
+  run uv pip install -q --no-python-downloads --target "$new/site" --python-version 3.12 \
     --python-platform "$(uname -m)-manylinux_2_28" --only-binary :all: --require-hashes --no-deps \
     -r "$new/requirements.txt"
   mv -T "$new/site" "$site" 2>/dev/null || [ -d "$site" ]  # another page-test was faster
-  rm -rf "$new"
-  trap - EXIT
+  rm -rf "$new"; new=""
 fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/page-test.XXXXXX")
 name=$(basename "$out" | tr . -)
-trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
-trap 'exit 130' INT TERM HUP
 
 # DOCKER_CONFIG: a folder without config.json, or the Docker client would add the proxy settings from it
 # to the container. env -i: only these variables reach the script. The container ends itself after the
 # limit; the outer timeout is for a Docker that hangs.
 rc=0
 started=$SECONDS
-DOCKER_CONFIG="$SHARE" timeout -k 10 "$((limit + 30))" docker run --rm --init --name "$name" --pull never \
+DOCKER_CONFIG="$SHARE" run timeout -k 10 "$((limit + 30))" docker run --rm --init --name "$name" --pull never \
   --network none --cap-drop ALL --security-opt no-new-privileges \
   --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:rw,nosuid,nodev,size=512m \
   --memory 2g --memory-swap 2g --shm-size 512m --pids-limit 512 \
