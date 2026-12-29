@@ -29,6 +29,10 @@ Always work, test and review in `.worktrees/<flat-name>`, in every project. Fetc
 origin/main (HEAD without remote) or attach the existing branch. Remove merged or closed
 PR worktrees and local branches. By default, never commit or push to main. Never create repositories or add remotes.
 
+At session start and after every merge, update the main checkout with `git pull --ff-only`
+if it is on main and clean. Then read AGENTS.md again if it changed.
+If the pull fails, tell the user and don't force it.
+
 Commit each verified step unsigned as `[type] lowercase imperative summary`.
 After review, push and open a PR only on this project's existing remote.
 Use gh-push-verified on GitHub, git push elsewhere. Proxy bot authentication works despite
