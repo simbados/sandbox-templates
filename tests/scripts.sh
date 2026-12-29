@@ -1256,6 +1256,20 @@ port publish filed-claude 127.0.0.1:5173:5173/tcp4
 run --name filed-claude
 EXPECTED
   no_values
+  # github-read: a read-only token for exactly these repos. Rebuilds take the old github secret, from
+  # either entry, and set this one.
+  sed 's|^github .*|github-read me/shop  Me/lib.x|' "$file" > "$file.new"; mv "$file.new" "$file"
+  up -r claude "$filed"
+  test "$(did | grep '^secret set github')" = "secret set github --sandbox filed-claude -f --command $tmp/.local/bin/sbx-gh-token --read me/shop Me/lib.x --refresh 50m"
+  test "$(did | grep -nE '^(rm -f|secret set github|create --name) ?.*filed-claude' | cut -d: -f2 | cut -d' ' -f1 | tail -n 3 | tr '\n' ' ')" = 'rm secret create '
+  test "$(sort -u "$tmp/resolved" | grep '^gh')" = 'gh --read me/shop Me/lib.x'; no_values
+  up -n -r claude "$filed"
+  grep -qF -- '/sbx-gh-token --read me/shop Me/lib.x >/dev/null' "$tmp/out"
+  if NO_TOKEN=1 up -r claude "$filed"; then fail; fi
+  grep -q 'no GitHub token for me/shop Me/lib.x ' "$tmp/error"; untouched
+  if EXISTING="" FAIL_CREATE=filed-claude up claude "$filed"; then fail; fi
+  did | grep -qx 'secret rm github --sandbox filed-claude -f'
+  good
   # Reuse changes nothing.
   up claude "$filed"
   test "$(did)" = 'run --name filed-claude'
@@ -1347,6 +1361,7 @@ port publish filed-claude 0.0.0.0:9000:9001/udp4'
 token VALUE-of-something
 path /elsewhere
 github me/other
+github-read me/other
 port 8000:8000
 port 127.0.0.1:8000:8001
 port 127.0.0.1:0:80
@@ -1364,7 +1379,9 @@ secret api.example.com X-Api-Key KEY2 $(id)
 secret api.example.com X-Api-Key KEY2 -w
 secret b.example.com X-Api-Key API_KEY item
 BAD
-  for line in 'github me' 'github me/a/b' 'github -me/shop' 'github me/shop;id'; do
+  for line in 'github me' 'github me/a/b' 'github -me/shop' 'github me/shop;id' 'github me/shop me/lib' github-read \
+      'github-read me' 'github-read me/shop --read' 'github-read me/shop you/lib' 'github-read me/shop $(id)' \
+      'github-read me/shop *' $'github-read me/shop\ngithub me/shop' $'github-read me/shop\ngithub-read me/lib'; do
     printf 'path %s\n%s\n' "$filed" "$line" > "$file"
     if up claude "$filed"; then fail "accepted: $line"; fi
   done
@@ -1389,6 +1406,10 @@ BAD
   run_in_pty $'n\n' bin/sbx-up claude "$filed" > "$tmp/out" 2>&1 || true
   grep -q '^secrets  github me/shop' "$tmp/out"; grep -q 'API_KEY for api.example.com (Keychain item shop-api-key)' "$tmp/out"
   grep -q '^ports    127.0.0.1:8000:8000/tcp4' "$tmp/out"; : > "$tmp/error"; no_values
+  sed 's|^github .*|github-read me/shop me/lib|' "$file" > "$file.new"; mv "$file.new" "$file"
+  run_in_pty $'n\n' bin/sbx-up claude "$filed" > "$tmp/out" 2>&1 || true
+  grep -q '^secrets  github-read me/shop me/lib' "$tmp/out"
+  good
   # rr runs the real sbx-up: the sandbox gets both; an unknown secret keeps it and rr names it.
   if command -v fish >/dev/null; then
     cat > "$tmp/rr-filed.fish" <<'FISH'
@@ -1827,6 +1848,44 @@ if grep -q 'git reset' "$tmp/output"; then fail; fi
   test "$rc" = 1
   test ! -s "$tmp/writes"
   grep -q 'pass -f' "$tmp/output"
+)
+
+# sbx-gh-token asks GitHub for exactly these permissions and repos. Fake Keychain, key and GitHub.
+(
+  bin="$tmp/token-bin"; mkdir "$bin"; export PATH="$bin:$PATH" USER=me
+  printf '#!/usr/bin/env bash\necho "-----BEGIN dummy"\n' > "$bin/security"
+  printf '#!/usr/bin/env bash\ncat >/dev/null; echo dummy\n' | tee "$bin/openssl" > "$bin/xxd"
+  cat > "$bin/curl" <<'STUB'
+#!/usr/bin/env bash
+cat >/dev/null
+for url in "$@"; do :; done
+echo "$url" >> "$HOME/urls"
+case "$url" in
+  */app/installations) echo '[{"id":7}]' ;;
+  */installation) echo '{"id":7}' ;;
+  */access_tokens) while [ "$1" != -d ]; do shift; done; echo "$2" > "$HOME/body"; echo '{"token":"dummy-token"}' ;;
+esac
+STUB
+  chmod +x "$bin"/*
+  asks() { # EXPECTED_URL EXPECTED_BODY [sbx-gh-token arguments]
+    local url=$1 body=$2; shift 2
+    rm -f "$tmp/urls" "$tmp/body"
+    test "$(bash "$root/bin/sbx-gh-token" "$@")" = dummy-token
+    test "$(head -n 1 "$tmp/urls")" = "https://api.github.com/$url"
+    jq -e --argjson want "$body" '. == $want' "$tmp/body" >/dev/null
+  }
+  write='"permissions":{"contents":"write","pull_requests":"write","issues":"write","checks":"read","statuses":"read","metadata":"read"}'
+  read='"permissions":{"contents":"read","metadata":"read"}'
+  asks app/installations "{$write}"
+  asks repos/me/shop/installation "{$write,\"repositories\":[\"shop\"]}" me/shop
+  asks repos/me/shop/installation "{$read,\"repositories\":[\"shop\"]}" --read me/shop
+  asks repos/Me/lib.x/installation "{$read,\"repositories\":[\"shop\",\"lib.x\"]}" --read me/shop Me/lib.x
+  rm "$tmp/urls"
+  for args in --read '--read me' '--read me/shop you/lib' '--read me/shop --read' '--read me/a/b' 'me/shop me/lib' 'me/shop --read' --write; do
+    rc=0; (IFS=' '; bash "$root/bin/sbx-gh-token" $args) >/dev/null 2>&1 || rc=$?
+    test "$rc" = 2 || fail "sbx-gh-token $args: $rc"
+  done
+  test ! -e "$tmp/urls"
 )
 
 # A dummy bearer value must arrive only on stdin.

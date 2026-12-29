@@ -165,6 +165,8 @@
 #   path ~/projects/shop
 #   port 127.0.0.1:8000:8000                          (IPV4:HOST_PORT:SANDBOX_PORT, /udp for UDP)
 #   github me/shop                                    (a token for this repo from sbx-gh-token)
+#   github-read me/shop me/lib                        (instead of github: a token that can only read these
+#          repos, all of one owner)
 #   secret api.example.com X-Api-Key API_KEY shop-api-key
 #          (exact host, request header, variable in the sandbox, Keychain item: its service name)
 # It holds no values, and is ignored when path is another folder. sbx-up reads it when it creates a
@@ -950,12 +952,13 @@ save_sandbox() {
   esac
 }
 
-# Reads the project's host-side file (see "Project file" in the header) into PROJECT_GITHUB,
-# PROJECT_SECRETS ("HOST HEADER ENV ITEM" each) and PROJECT_PORTS (as port_specs prints them). Exits on
-# anything it doesn't know. Messages give the line number only: a value pasted by mistake stays unseen.
+# Reads the project's host-side file (see "Project file" in the header) into PROJECT_GITHUB (the
+# arguments for sbx-gh-token: "me/shop", or "--read me/shop me/lib" for github-read), PROJECT_SECRETS
+# ("HOST HEADER ENV ITEM" each) and PROJECT_PORTS (as port_specs prints them). Exits on anything it
+# doesn't know. Messages give the line number only: a value pasted by mistake stays unseen.
 #   PROJECT=/Users/me/projects/shop read_project_file   (reads ~/.config/sbx-up/projects/shop)
 read_project_file() {
-  local file dir mount n=0 key rest path="" host header env item extra spec other num='[1-9][0-9]{0,4}'
+  local file dir mount n=0 key rest path="" repo repos owner host header env item extra spec other num='[1-9][0-9]{0,4}'
   local byte='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
   local name='[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9_-])?'
   PROJECT_GITHUB=""; PROJECT_SECRETS=(); PROJECT_PORTS=()
@@ -988,9 +991,20 @@ read_project_file() {
         case "$path" in "~/"*) path="$HOME/${path#"~/"}" ;; esac
         case "$path" in /*) ;; *) bad_file "expected: path /ABSOLUTE/PATH (or ~/PATH)" ;; esac ;;
       github)
-        [ -z "$PROJECT_GITHUB" ] || bad_file "a second github"
+        [ -z "$PROJECT_GITHUB" ] || bad_file "a second github or github-read"
         [[ $rest =~ ^$name/[A-Za-z0-9._-]+$ ]] || bad_file "expected: github OWNER/REPO"
         PROJECT_GITHUB="$rest" ;;
+      github-read)
+        [ -z "$PROJECT_GITHUB" ] || bad_file "a second github or github-read"
+        read -ra repos <<<"$rest"
+        [ ${#repos[@]} -gt 0 ] || bad_file "expected: github-read OWNER/REPO [OWNER/REPO...]"
+        owner="$(tr '[:upper:]' '[:lower:]' <<<"${repos[0]%%/*}")"
+        for repo in "${repos[@]}"; do
+          [[ $repo =~ ^$name/[A-Za-z0-9._-]+$ ]] || bad_file "expected: github-read OWNER/REPO [OWNER/REPO...]"
+          [ "$(tr '[:upper:]' '[:lower:]' <<<"${repo%%/*}")" = "$owner" ] ||
+            bad_file "github-read repos must all have the same owner (GitHub gives one token per owner)"
+        done
+        PROJECT_GITHUB="--read ${repos[*]}" ;;
       port)
         [[ $rest =~ ^$byte\.$byte\.$byte\.$byte:$num:$num(/tcp|/udp)?$ ]] ||
           bad_file "expected: port IPV4:HOST_PORT:SANDBOX_PORT (or .../udp)"
@@ -1014,7 +1028,7 @@ read_project_file() {
           [ "${other##* }" != "$env" ] || bad_file "the same variable twice"
         done
         PROJECT_SECRETS+=("$host $header $env $item") ;;
-      *) bad_file "unknown entry (path, port, github or secret)" ;;
+      *) bad_file "unknown entry (path, port, github, github-read or secret)" ;;
     esac
   done <"$file"
   n=""
@@ -1042,18 +1056,24 @@ ports_overlap() {
 # The shell commands sbx stores and runs on the host whenever it needs a value (absolute paths, since
 # sbx runs them from an empty folder).
 #   github_command me/shop          =>  /Users/me/.local/bin/sbx-gh-token me/shop
+#   github_command "--read me/shop me/lib"  =>  /Users/me/.local/bin/sbx-gh-token --read me/shop me/lib
 #   keychain_command shop-api-key   =>  /usr/bin/security find-generic-password -s shop-api-key -w
-github_command() { printf '%q %q\n' "$HOME/.local/bin/sbx-gh-token" "$1"; }
+github_command() {
+  local args
+  read -ra args <<<"$1"
+  printf '%q' "$HOME/.local/bin/sbx-gh-token"; printf ' %q' "${args[@]}"; echo
+}
 keychain_command() { printf '/usr/bin/security find-generic-password -s %q -w\n' "$1"; }
 
 # Exits unless every secret of the project file can be read now. Prints names, never values.
 check_project_secrets() {
-  local entry host header env item value failed=""
+  local entry host header env item value failed="" args
   if [ -n "$PROJECT_GITHUB" ]; then
     if [ -n "$DRY_RUN" ]; then printf '%s >/dev/null\n' "$(github_command "$PROJECT_GITHUB")"
     else
-      value="$("$HOME/.local/bin/sbx-gh-token" "$PROJECT_GITHUB" </dev/null)" && [ -n "$value" ] ||
-        { failed=1; echo "sbx-up: $NAME: no GitHub token for $PROJECT_GITHUB (~/.local/bin/sbx-gh-token)" >&2; }
+      read -ra args <<<"$PROJECT_GITHUB"
+      value="$("$HOME/.local/bin/sbx-gh-token" "${args[@]}" </dev/null)" && [ -n "$value" ] ||
+        { failed=1; echo "sbx-up: $NAME: no GitHub token for ${PROJECT_GITHUB#--read } (~/.local/bin/sbx-gh-token)" >&2; }
     fi
   fi
   for entry in ${PROJECT_SECRETS[@]+"${PROJECT_SECRETS[@]}"}; do

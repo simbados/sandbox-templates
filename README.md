@@ -78,7 +78,7 @@ flowchart TB
 | `~/.local/share/sbx-templates/current/` | Active release (`bin/`, `lib/`, `shell-base/`, `agents/`, `personal/`, `addons/`, `host/`) | Built into kits; path never mounted |
 | `~/.local/bin/` | Symlinks to `sbx-up`, `sbx-work`, `sbx-gh-token` in `current/bin/` | Never mounted |
 | `~/.config/sbx-up/addons` | Default add-on names per project or `*` (bare names, e.g. `brain`) | Never mounted |
-| `~/.config/sbx-up/projects/<folder>` | Per-project `path`, `port`, `github`, and `secret` names (no values) | Never mounted |
+| `~/.config/sbx-up/projects/<folder>` | Per-project `path`, `port`, `github`, `github-read`, and `secret` names (no values) | Never mounted |
 | `~/.config/fish/` & `~/.config/rex/` | Fish shortcuts (`config.fish`), `rr.fish`, Rex `init.lua` and `workspaces.lua` | Never mounted |
 | `~/.local/state/sbx-up/` | Recorded `mounts/`, `addons/`, and `0700` rebuild `restore/` backups (conversations + ports) | Never mounted |
 | `~/.cache/sbx-up/sealed-*` | Throwaway workspaces for `sbx-up sealed` (kept across sessions and rebuilds with `-k`) | Mounted (`rw`) in sealed sandboxes only |
@@ -230,12 +230,16 @@ secret api.example.com X-Api-Key API_KEY shop-api-key
 |---|---|
 | `path` | the project; for any other folder the file is ignored |
 | `port` | `IPV4:HOST_PORT:SANDBOX_PORT`, with `/udp` for UDP |
-| `github` | a token for this one repo from `sbx-gh-token` |
+| `github` | a token for this one repo from `sbx-gh-token`, which can write (contents, pull requests, issues) |
+| `github-read` | instead of `github`: a token that can only read the code of the listed repos, `github-read me/shop me/lib` |
 | `secret` | exact host, request header, variable in the sandbox, Keychain item |
 
 Store a value (it asks for it): `security add-generic-password -a $USER -s shop-api-key -w`. The sandbox
 only sees a placeholder in `API_KEY`.
 
+- **`github-read`:** the sandbox can clone and fetch these repos, but not push or open pull requests. It also
+  can't read issues, pull requests or checks of private repos. All repos need the same owner, and the GitHub App must be
+  installed on each. Use either `github` or `github-read`; to switch, change the line and rebuild.
 - **After a change:** `sbx-up -r <flavor>`. `sbx-up -n -r <flavor>` shows what it would do.
 - **A rebuild stops before removing anything** if a secret can't be read, or if the old sandbox has a
   secret of its own that isn't in the file (removing a sandbox deletes those). This also applies to
