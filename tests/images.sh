@@ -46,6 +46,7 @@ if grep -RnE '^[^#]*http://' /etc/apt/sources.list.d; then false; fi
 
 # Mixins must not hide the base's folders or take over the home directory.
 jq -e '.permissions.deny | length > 0' /etc/claude-code/managed-settings.json >/dev/null
+jq -e '.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC == "1"' /etc/claude-code/managed-settings.json >/dev/null
 jq -e .hooks /etc/claude-code/managed-settings.d/brain.json >/dev/null
 test -r /etc/codex/config.toml
 jq -e . /etc/codex/hooks.json >/dev/null
