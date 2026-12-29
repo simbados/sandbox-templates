@@ -7,6 +7,10 @@
 [commit]
 	gpgsign = false
 
+# gh-push-verified commits as the GitHub App; this credits you on each of them.
+[verifiedpush]
+	coauthor = simbados <22945705+simbados@users.noreply.github.com>
+
 # Host checkouts use SSH remotes (`git@github.com:...`), while the sandbox has no SSH keys and
 # authenticates to GitHub over HTTPS via the sbx proxy (`GH_TOKEN` holds a proxy sentinel).
 [url "https://github.com/"]

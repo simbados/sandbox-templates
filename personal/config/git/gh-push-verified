@@ -17,6 +17,8 @@
 #     then creates an incremental GitHub-signed commit on top of origin/<branch>.
 #   - On feature branches, to pick up newer changes from <base>, rebase onto <base> and push with -f (avoid merging <base>
 #     into the branch in incremental mode, which would fold <base>'s diff into the PR commit).
+#   - Every commit gets a "Co-authored-by: NAME <EMAIL>" trailer with the value of the git config
+#     verifiedpush.coauthor, unless the message already has it. Not set: no trailer.
 #
 # Examples:
 #   gh-push-verified                               # push current branch as a Verified commit
@@ -74,6 +76,22 @@ default_message() {
       "$(git log -1 --format=%s HEAD)" \
       "$(git log --reverse --format='- %s' "$base..HEAD")"
   fi
+}
+
+# Prints the message with a co-author trailer, unless a line of it already is that trailer. The rest
+# stays as it is (git interpret-trailers would turn a last line https://... into https: //...).
+#   add_coauthor "[feat] add widget" "Jo <jo@example.invalid>"
+#     =>  "[feat] add widget\n\nCo-authored-by: Jo <jo@example.invalid>"
+add_coauthor() {
+  local message trailer="Co-authored-by: $2" last separator=$'\n\n'
+  message="$(printf '%s' "$1")"  # without line breaks at the end
+  if ! grep -qixF -- "$trailer" <<<"$message"; then
+    # Trailers must be one block at the end: join a last paragraph that has nothing else.
+    last="${message##*$'\n\n'}"
+    if [ "$last" != "$message" ] && ! grep -qvE '^[A-Za-z0-9-]+: ' <<<"$last"; then separator=$'\n'; fi
+    message+="$separator$trailer"
+  fi
+  printf '%s\n' "$message"
 }
 
 BASE_REF=""
@@ -153,6 +171,8 @@ fi
 
 TREE_BASE="$(gh api "repos/$REPO/git/commits/$PARENT_SHA" --jq '.tree.sha')"
 [ -n "$MESSAGE" ] || MESSAGE="$(default_message "$DIFF_BASE")"
+COAUTHOR="$(git config --get verifiedpush.coauthor || true)"
+[ -z "$COAUTHOR" ] || MESSAGE="$(add_coauthor "$MESSAGE" "$COAUTHOR")"
 
 tree_entries="[]"
 changed_count=0

@@ -1742,7 +1742,7 @@ case "$2" in
 
   */git/blobs) cat >/dev/null; echo blob ;;
   */git/trees) cat > "$HOME/tree"; echo tree ;;
-  */git/commits) cat >/dev/null; echo '{"sha":"new","verification":{"verified":true}}' ;;
+  */git/commits) cat > "$HOME/commit.json"; echo '{"sha":"new","verification":{"verified":true}}' ;;
   */git/refs|*/git/refs/*) exit 0 ;;
   *) exit 2 ;;
 esac
@@ -1780,6 +1780,27 @@ if grep -q 'git reset' "$tmp/output"; then fail; fi
   }
   check_push 'feature -X PATCH -f sha=new -F force=false'
   check_push 'feature -X PATCH -f sha=new -F force=true' -f
+  # The co-author from the git config is added once, to given and default messages.
+  coauthor=$(git config -f "$root/personal/config/git/gitconfig" verifiedpush.coauthor)
+  test "$coauthor" = 'simbados <22945705+simbados@users.noreply.github.com>'
+  check_message() { # EXPECTED [gh-push-verified arguments]
+    local want=$1; shift
+    check_push 'feature -X PATCH -f sha=new -F force=false' "$@"
+    diff <(printf '%s\n' "$want") <(jq -r .message "$tmp/commit.json")
+  }
+  other='Co-Authored-By: Claude <noreply@anthropic.com>'
+  check_message 'no config' -m 'no config'
+  git config --global verifiedpush.coauthor "$coauthor"
+  trailer="Co-authored-by: $coauthor"
+  check_message $'tool\n\n'"$trailer"
+  check_message $'[fix] a: b\n\n'"$trailer" -m '[fix] a: b'
+  check_message $'a\n\ntext\n---\nmore\n\n'"$trailer" -m $'a\n\ntext\n---\nmore'
+  check_message $'a\n\n'"$other"$'\n'"$trailer" -m $'a\n\n'"$other"
+  check_message $'a\n\n'"$trailer"$'\n'"$other" -m $'a\n\n'"$trailer"$'\n'"$other"
+  check_message $'a\n\nCo-Authored-By: '"$coauthor" -m $'a\n\nCo-Authored-By: '"$coauthor"
+  # Next to a line that git doesn't take for a trailer: still there, and the rest isn't rewritten.
+  check_message $'a\n\nCloses #42\n'"$trailer" -m $'a\n\nCloses #42\n'"$trailer"
+  check_message $'a\n\nhttps://example.invalid/x\n\n'"$trailer" -m $'a\n\nhttps://example.invalid/x\n\n'
   git branch -m main
   key=verifiedpush.allowDefaultBranch
   check_push refused
