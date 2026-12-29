@@ -4,6 +4,9 @@
 # Per-sandbox / single-repo (recommended for least privilege):
 #   sbx secret set github --sandbox <name> --command "$HOME/.local/bin/sbx-gh-token <owner>/<repo>" --refresh 50m
 #
+# Read-only, for one or more repos of one owner (contents and metadata, nothing else):
+#   sbx secret set github --sandbox <name> --command "$HOME/.local/bin/sbx-gh-token --read <owner>/<repo> <owner>/<repo2>" --refresh 50m
+#
 # Global convenience option (hands every sandbox a token for ALL repos the App is installed on;
 # ensure every installed repo has a `main` Ruleset requiring PR approval):
 #   sbx secret set -g github --command "$HOME/.local/bin/sbx-gh-token" --refresh 50m
@@ -15,28 +18,40 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: sbx-gh-token [<owner>/<repo>]" >&2
+  echo "usage: sbx-gh-token [<owner>/<repo>] | --read <owner>/<repo> [<owner>/<repo>...]" >&2
   exit 2
 }
 
 OWNER=""
-REPO=""
-if [ $# -eq 1 ]; then
-  case "$1" in
-    */*)
-      OWNER="${1%%/*}"
-      REPO="${1#*/}"
-      if ! printf '%s' "$OWNER" | grep -Eq '^[A-Za-z0-9._-]+$' ||
-         ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9._-]+$'; then
-        echo "sbx-gh-token: invalid owner/repo: $1" >&2
-        exit 2
-      fi
-      ;;
-    *) usage ;;
-  esac
+REPO=""     # the last one: any of them finds the App's installation
+REPOS=()
+READ=""
+if [ "${1:-}" = --read ]; then
+  READ=1; shift
+  [ $# -ge 1 ] || usage
 elif [ $# -gt 1 ]; then
   usage
 fi
+for arg in "$@"; do
+  case "$arg" in
+    */*)
+      OWNER="${arg%%/*}"
+      REPO="${arg#*/}"
+      if ! printf '%s' "$OWNER" | grep -Eq '^[A-Za-z0-9._-]+$' ||
+         ! printf '%s' "$REPO" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+        echo "sbx-gh-token: invalid owner/repo: $arg" >&2
+        exit 2
+      fi
+      # A token belongs to one installation of the App, and that to one owner. GitHub ignores case.
+      if [ "$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${1%%/*}" | tr '[:upper:]' '[:lower:]')" ]; then
+        echo "sbx-gh-token: all repos must have the same owner" >&2
+        exit 2
+      fi
+      REPOS+=("$REPO")
+      ;;
+    *) usage ;;
+  esac
+done
 
 for cmd in security openssl xxd curl python3; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "sbx-gh-token: required command not found: $cmd" >&2; exit 1; }
@@ -108,20 +123,26 @@ fi
 # defence in depth even if broader permissions are later granted on the App.
 BODY="$(python3 -c '
 import json, sys
-body = {
-    "permissions": {
-        "contents": "write",
-        "pull_requests": "write",
-        "issues": "write",
-        "checks": "read",
-        "statuses": "read",
-        "metadata": "read",
+read_only, repos = sys.argv[1], sys.argv[2:]
+if read_only:
+    body = {"permissions": {"contents": "read", "metadata": "read"}}
+else:
+    body = {
+        "permissions": {
+            "contents": "write",
+            "pull_requests": "write",
+            "issues": "write",
+            "checks": "read",
+            "statuses": "read",
+            "metadata": "read",
+        }
     }
-}
-if sys.argv[1]:
-    body["repositories"] = [sys.argv[1]]
+if repos:
+    body["repositories"] = repos
+elif read_only:
+    sys.exit("sbx-gh-token: --read needs a repo")
 print(json.dumps(body))
-' "$REPO")"
+' "$READ" ${REPOS[@]+"${REPOS[@]}"})"
 
 TOKEN_JSON="$(gh_app_api -X POST -d "$BODY" "https://api.github.com/app/installations/${INST_ID}/access_tokens")"
 python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])' <<<"$TOKEN_JSON"

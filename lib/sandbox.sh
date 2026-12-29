@@ -183,7 +183,10 @@ confirm() {
     # From sbx-up's project file; a reused sandbox keeps what it has.
     if [ -z "$REUSE" ]; then
       first="secrets "
-      [ -z "${PROJECT_GITHUB:-}" ] || { printf '%s github %s\n' "$first" "$PROJECT_GITHUB"; first="        "; }
+      [ -z "${PROJECT_GITHUB:-}" ] || { case "$PROJECT_GITHUB" in
+          "--read "*) printf '%s github-read %s\n' "$first" "${PROJECT_GITHUB#--read }" ;;
+          *) printf '%s github %s\n' "$first" "$PROJECT_GITHUB" ;;
+        esac; first="        "; }
       for item in ${PROJECT_SECRETS[@]+"${PROJECT_SECRETS[@]}"}; do
         read -r host header env item <<<"$item"
         printf '%s %s for %s (Keychain item %s)\n' "$first" "$env" "$host" "$item"; first="        "
