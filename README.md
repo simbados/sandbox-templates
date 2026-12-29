@@ -102,8 +102,8 @@ sbx-work -r codex         # discard this sandbox and recreate it
 sbx-work unlock           # release the same macOS file locks as sbx-up
 ```
 
-Both launchers share package hardening, tools, Claude artifact restrictions and the base network
-allowlist. Both bundle `scan-dependencies` and require checks before dependency changes.
+Both launchers share package hardening, tools, Claude artifact and telemetry restrictions, and
+the base network allowlist. Both bundle `scan-dependencies` and require checks before dependency changes.
 The skill queries `api.deps.dev` for public packages. Private or uncertain names stay local.
 Only `sbx-up` adds personal Git and editor settings, additional agent rules and add-ons.
 Work disables Docker's shared skills store on creation. Reserve `work--` names for this launcher.

@@ -210,7 +210,8 @@ RUN mise install --locked
 # settings can't override, root-owned so the agent can't edit it without sudo. Its deny rules
 # block publishing claude.ai artifacts (the claude-artifacts connector and the built-in Artifact
 # tools): a sandbox's work must not leave it as a page on claude.ai. Deny rules also hold in
-# bypassPermissions mode.
+# bypassPermissions mode. Its env block disables telemetry, error reporting, and auto-updater
+# traffic (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1).
 COPY config/claude/managed-settings.json /etc/claude-code/managed-settings.json
 
 # Shared security rules. Claude imports AGENTS.md, Antigravity follows Codex.
