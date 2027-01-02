@@ -9,7 +9,8 @@ cd "$(dirname "$0")/.."
 source lib/sandbox.sh
 files=(bin/sbx-work lib/sandbox.sh shell-base/shell-base.{dockerfile,yaml}
        shell-base/config/{AGENTS,CLAUDE}.md shell-base/skills/scan-dependencies/SKILL.md
-       shell-base/config/claude/managed-settings.json shell-base/keys/mise-release.asc
+       shell-base/config/claude/managed-settings.json
+       shell-base/config/codex/{requirements,managed_config}.toml shell-base/keys/mise-release.asc
        shell-base/mise.{toml,lock})
 for agent in "${WORK_AGENTS[@]}"; do files+=("agents/$agent.ref"); done
 # No repository metadata, local configuration or unlisted files.

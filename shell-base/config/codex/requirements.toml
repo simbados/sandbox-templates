@@ -1,0 +1,16 @@
+# Codex's enforced settings: ~/.codex/config.toml, projects and the command line can't change them.
+# No feedback uploads, and no logs, traces or metrics to OpenAI or any other collector.
+# Analytics can't be enforced here (Codex 0.180): see managed_config.toml.
+[feedback]
+enabled = false
+
+[otel]
+exporter = "none"
+trace_exporter = "none"
+metrics_exporter = "none"
+log_user_prompt = false
+log_agent_responses = false
+
+# Remote feature switches from Statsig, an analytics service: Codex would contact it on every start.
+[features]
+statsig_gates = false

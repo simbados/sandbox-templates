@@ -214,6 +214,24 @@ other commands before rebuilding. Several tabs on one sandbox share one rebuild.
   `sbx-up` refuses the second. Give projects distinct folder names.
 - **Saved state** is in `~/.local/state/sbx-up/` (mounts, add-ons, restore).
 
+## Telemetry
+
+Every sandbox, personal, work and sealed, starts with the agents' telemetry, analytics, crash reports and
+surveys off. Projects, user settings and the agents can't switch them on again without `sudo`.
+
+| Agent | Switched off in | Blocked hosts |
+|---|---|---|
+| Claude Code | `/etc/claude-code/managed-settings.json` | `http-intake.logs.us5.datadoghq.com`, `browser-intake-us5-datadoghq.com`, `o1158394.ingest.us.sentry.io` |
+| Codex | `/etc/codex/requirements.toml`, `managed_config.toml` | `ab.chatgpt.com`, `o33249.ingest.us.sentry.io` |
+| agy | survey only, in its `settings.json`, which agy can change | `play.googleapis.com` |
+
+- **Do once for agy:** start it, open `/config` and turn off **Enable Telemetry**. Google saves that with your
+  account, so no file here can do it, and it may also send data through hosts agy needs.
+- **Model training** is also an account setting, at Anthropic, OpenAI and Google. Check it there.
+- **Your own OpenTelemetry collector** doesn't get anything from Claude Code or Codex either.
+- **The hosts are blocked** when `sbx-up` or `sbx-work` creates a sandbox, so older ones need `-r`. See them with
+  `sbx policy ls NAME`. The list is `TELEMETRY_HOSTS` in `lib/sandbox.sh`.
+
 ## Project file
 
 `~/.config/sbx-up/projects/<folder name>` on the Mac gives every `sbx-up` sandbox of a project its own

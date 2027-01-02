@@ -398,10 +398,21 @@ check_workspace() {
     exit 1
   fi
 }
-# Append the same kit stack and workspaces to create and run.
+# Hosts that only take the agents' telemetry and crash reports: agy (Google's log service), Codex
+# (metrics and feature flags; crash reports) and Claude Code (logs; crash reports). Every new sandbox
+# gets a deny rule for them, which beats all allow rules, also a project's. Exact names, so a project can
+# still use its own Sentry or Datadog, except for sending logs to Datadog's US5 region. The agents work
+# without them.
+TELEMETRY_HOSTS=(play.googleapis.com ab.chatgpt.com o33249.ingest.us.sentry.io
+                 http-intake.logs.us5.datadoghq.com browser-intake-us5-datadoghq.com
+                 o1158394.ingest.us.sentry.io)
+
+# Append the same kit stack, blocked hosts and workspaces to create and run.
 # Example: CMD=(sbx create --name "$NAME"); append_workspace
 append_workspace() {
+  local host
   [ ${#KITS[@]} -eq 0 ] || CMD+=("${KITS[@]}")
+  for host in "${TELEMETRY_HOSTS[@]}"; do CMD+=(--deny-network "$host"); done
   CMD+=("$REPO/shell-base" "$PROJECT")
   [ ${#MOUNTS[@]} -eq 0 ] || CMD+=("${MOUNTS[@]}")
 }

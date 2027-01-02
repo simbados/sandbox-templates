@@ -46,9 +46,22 @@ if grep -RnE '^[^#]*http://' /etc/apt/sources.list.d; then false; fi
 
 # Mixins must not hide the base's folders or take over the home directory.
 jq -e '.permissions.deny | length > 0' /etc/claude-code/managed-settings.json >/dev/null
-jq -e '.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC == "1"' /etc/claude-code/managed-settings.json >/dev/null
+jq -e '.env | .CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC == "1" and .DISABLE_TELEMETRY == "1" and .DISABLE_ERROR_REPORTING == "1"
+  and .CLAUDE_CODE_ENABLE_TELEMETRY == "0"' /etc/claude-code/managed-settings.json >/dev/null
 jq -e .hooks /etc/claude-code/managed-settings.d/brain.json >/dev/null
 test -r /etc/codex/config.toml
+# Telemetry is off, next to the personal mixin's Codex config, and agent can't change that.
+test "$DO_NOT_TRACK" = 1
+python3 - <<'PY'
+import tomllib
+need = tomllib.load(open("/etc/codex/requirements.toml", "rb"))
+assert need["feedback"]["enabled"] is False
+assert {need["otel"][k] for k in ("exporter", "trace_exporter", "metrics_exporter")} == {"none"}
+assert need["features"]["statsig_gates"] is False
+assert tomllib.load(open("/etc/codex/managed_config.toml", "rb")) == {"analytics": {"enabled": False}}
+PY
+for file in /etc/claude-code/managed-settings.json /etc/codex/{requirements,managed_config}.toml; do test ! -w "$file"; done
+jq -e '.showFeedbackSurvey == false' ~/.gemini/antigravity-cli/settings.json >/dev/null
 jq -e . /etc/codex/hooks.json >/dev/null
 test -z "$(find /home/agent -maxdepth 2 ! -user agent -print -quit)"
 
@@ -65,6 +78,7 @@ uv export -q --project /usr/share/browser --frozen --offline --no-python-downloa
 
 # The personal install hook works on the real base.
 install-personal
+jq -e '.showFeedbackSurvey == false and .toolPermission == "always-proceed"' ~/.gemini/antigravity-cli/settings.json >/dev/null
 for file in ~/.claude/AGENTS.md ~/.codex/AGENTS.md; do
   grep -q scan-dependencies "$file"
   tail -n 1 "$file" | cmp - <(tail -n 1 /usr/share/personal/AGENTS.md)

@@ -144,6 +144,10 @@ cat > "$tmp/bin/chflags" <<'STUB'
 echo "$*" >> "$HOME/flags"
 STUB
 chmod +x "$tmp/bin/"*
+# Every new sandbox blocks the agents' telemetry hosts, whichever launcher and flavor creates it.
+deny='--deny-network play.googleapis.com --deny-network ab.chatgpt.com --deny-network o33249.ingest.us.sentry.io'
+deny+=' --deny-network http-intake.logs.us5.datadoghq.com --deny-network browser-intake-us5-datadoghq.com --deny-network o1158394.ingest.us.sentry.io'
+
 # A private fixture repo stands in for the host-only clone. No installs in the real HOME.
 (
   export HOME="$tmp/Host User"
@@ -194,7 +198,7 @@ chmod +x "$tmp/bin/"*
   "$dest/sbx-up" -y all +brain "$tmp/project"
   grep -Fq -- "--kit $old/personal --kit $old/addons/brain" "$HOME/calls"
   "$dest/sbx-work" -y shell "$tmp/project"
-  grep -Fq -- "work--project-shell $old/shell-base" "$HOME/calls"
+  grep -Fq -- "work--project-shell $deny $old/shell-base" "$HOME/calls"
   for dir in "$HOME" "$dest" "$current" "$old/agents"; do
     if "$dest/sbx-up" -y shell "$dir" 2>"$tmp/error"; then fail; fi
     grep -q 'overlapping' "$tmp/error"
@@ -392,6 +396,9 @@ fi
   # The work export includes exactly the bundled scanner and shared rules.
   base="$out/shell-base"
   cmp shell-base/config/AGENTS.md "$base/config/AGENTS.md"
+  for file in claude/managed-settings.json codex/{requirements,managed_config}.toml; do
+    cmp "shell-base/config/$file" "$base/config/$file"
+  done
   grep -qx '@AGENTS.md' "$base/config/CLAUDE.md"
   skill=skills/scan-dependencies/SKILL.md
   test "$(find "$base/skills" -type f)" = "$base/$skill"
@@ -444,7 +451,7 @@ fi
   done
   export SBX_TEMPLATES_DIR=$root
   "$work" -y all "$project"
-  grep -q "^create --skills=off --name work--work-app-all --kit sbx/antigravity-mixin:.* --kit sbx/claude-mixin:.* --kit sbx/codex-mixin:.* $out/shell-base $project$" "$tmp/calls"
+  grep -q "^create --skills=off --name work--work-app-all --kit sbx/antigravity-mixin:.* --kit sbx/claude-mixin:.* --kit sbx/codex-mixin:.* $deny $out/shell-base $project$" "$tmp/calls"
   grep -qx 'run --name work--work-app-all -- -l' "$tmp/calls"
   test "$(wc -l < "$tmp/calls")" -eq 2
   if grep -E 'personal|addons|sbx-kits|exec|port ' "$tmp/calls"; then fail; fi
@@ -772,7 +779,7 @@ bin/sbx-up -y antigravity.claude claude "$tmp/fresh"
 grep -q '^run --name fresh-antigravity.claude .* -- -lc claude' "$tmp/calls"
 : > "$tmp/calls"
 bin/sbx-up -y sealed claude,antigravity
-grep -q '^run --name sealed-antigravity.claude --rm ' "$tmp/calls"
+grep -q "^run --name sealed-antigravity.claude --rm .* $deny " "$tmp/calls"
 # A ./claude directory is no PATH for sealed, so the agent still starts.
 mkdir -p "$tmp/fresh/claude"
 : > "$tmp/calls"
@@ -811,7 +818,7 @@ bin/sbx-up -y -m "$tmp/p/notes" shell "$tmp/p/hub2"
 test -s "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
 : > "$tmp/calls"
 bin/sbx-up -y shell "$tmp/p/hub2"
-grep -qx "run --name hub2-shell --kit $root/personal --env-file $root/personal/session.env $root/shell-base $p/hub2 -- -l" "$tmp/calls"
+grep -qx "run --name hub2-shell --kit $root/personal --env-file $root/personal/session.env $deny $root/shell-base $p/hub2 -- -l" "$tmp/calls"
 test ! -e "$XDG_STATE_HOME/sbx-up/mounts/hub2-shell"
 # Refusals, each before anything runs.
 for case in "$tmp/p/nope:not a directory" "$tmp/p/link:symlink" "$tmp/p/a,b:contains" \
@@ -1014,6 +1021,7 @@ bin/sbx-up -y -t claude "$keep" 2>/dev/null
 if grep -v '^secret ls ' "$tmp/calls" | grep -q ' keep-claude'; then echo "-t touched the sandbox" >&2; exit 1; fi
 bin/sbx-up -y -T -b claude "$keep" 2>/dev/null
 test "$(grep -c '^create --name try--' "$tmp/calls")" -eq 1
+if grep -E '^create |^run .*/shell-base ' "$tmp/calls" | grep -vF -- " $deny "; then fail "created without the blocked hosts"; fi
 # If the real build still fails, a sandbox sbx still lists is named, not removed, and the next
 # start restores.
 : > "$tmp/calls"
