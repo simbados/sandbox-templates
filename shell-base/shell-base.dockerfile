@@ -26,6 +26,10 @@ ENV NPM_CONFIG_MIN_RELEASE_AGE=7 \
 # like npm's ignore-scripts above, so a project's .yarnrc.yml can't turn install scripts on.
 ENV YARN_ENABLE_SCRIPTS=false
 
+# No telemetry: the common opt-out variable, which Claude Code and other tools read. The agents' own
+# switches are in their managed settings below; lib/sandbox.sh also blocks their telemetry hosts.
+ENV DO_NOT_TRACK=1
+
 # The same 7-day minimum release age for every package manager a project may bring in through its
 # mixin, as user-level config files only, so a project's own config can still set its own value
 # (e.g. a fixed date for reproducible resolution, or a shorter age for an urgent fix). Each file
@@ -210,9 +214,20 @@ RUN mise install --locked
 # settings can't override, root-owned so the agent can't edit it without sudo. Its deny rules
 # block publishing claude.ai artifacts (the claude-artifacts connector and the built-in Artifact
 # tools): a sandbox's work must not leave it as a page on claude.ai. Deny rules also hold in
-# bypassPermissions mode. Its env block disables telemetry, error reporting, and auto-updater
-# traffic (CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1).
+# bypassPermissions mode. Its env block disables telemetry, error reporting, surveys, /feedback and
+# auto-updater traffic. CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC covers most of it; the others stay
+# off if that one changes. CLAUDE_CODE_ENABLE_TELEMETRY=0 keeps a project's settings or the shell
+# from sending sessions to an OpenTelemetry collector.
 COPY config/claude/managed-settings.json /etc/claude-code/managed-settings.json
+
+# The same for Codex. Not config.toml: ~/.codex/config.toml overrides that, and the personal mixin
+# brings its own.
+COPY config/codex/requirements.toml config/codex/managed_config.toml /etc/codex/
+
+# agy has only its survey in a file. Its telemetry switch is saved with the Google account (/config),
+# so its telemetry host is blocked instead. antigravity-mixin and personal merge into this file.
+RUN mkdir -p ~/.gemini/antigravity-cli && \
+    echo '{"showFeedbackSurvey": false}' > ~/.gemini/antigravity-cli/settings.json
 
 # Shared security rules. Claude imports AGENTS.md, Antigravity follows Codex.
 # The personal mixin appends its own rules at install time.

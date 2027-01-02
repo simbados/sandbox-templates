@@ -1,0 +1,4 @@
+# Overrides ~/.codex/config.toml, projects and the command line. Codex is phasing this file out for
+# requirements.toml, which has no analytics setting yet (0.180): move it there once it does.
+[analytics]
+enabled = false
