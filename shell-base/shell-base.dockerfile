@@ -1,7 +1,7 @@
 # Docker's hardened shell sandbox (Debian 13, Docker engine included): https://hub.docker.com/r/sbx/shell
 # Layer order is build-cache order: slow, rarely changing steps (apt, mise, mise install) come first,
 # and managed settings come last. Personal files belong in the personal mixin.
-FROM sbx/shell:1.1.0@sha256:8c717c549fb6290283d8544d972d7ebe0b846293a44a9beb33028703a9bc8f0e
+FROM sbx/shell:1.1.0@sha256:3b3fa63c6554c0c3080c4f9b4251be1ff4b5373dcf6f901b51bcaa15b4f84d72
 
 # The base image ships the agent user; switch to it before ~ is touched below.
 # Idempotent if an earlier fragment already switched to agent.
